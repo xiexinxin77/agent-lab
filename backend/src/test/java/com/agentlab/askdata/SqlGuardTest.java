@@ -29,4 +29,20 @@ class SqlGuardTest {
         assertThrows(IllegalArgumentException.class, () -> SqlGuard.check("SELECT FILE_READ('/etc/passwd')"));
         assertThrows(IllegalArgumentException.class, () -> SqlGuard.check("  "));
     }
+
+    @Test
+    void rejectsDangerousFunctionsOfOtherDatabases() {
+        // SQL Server
+        assertThrows(IllegalArgumentException.class, () -> SqlGuard.check("SELECT * FROM OPENROWSET('SQLNCLI', 'x', 'SELECT 1')"));
+        assertThrows(IllegalArgumentException.class, () -> SqlGuard.check("SELECT 1 WAITFOR DELAY '00:00:10'"));
+        assertThrows(IllegalArgumentException.class, () -> SqlGuard.check("SELECT * FROM OPENQUERY(lnk, 'SELECT 1')"));
+        // PostgreSQL
+        assertThrows(IllegalArgumentException.class, () -> SqlGuard.check("SELECT pg_read_file('/etc/passwd')"));
+        assertThrows(IllegalArgumentException.class, () -> SqlGuard.check("SELECT pg_sleep(10)"));
+        // Oracle
+        assertThrows(IllegalArgumentException.class, () -> SqlGuard.check("SELECT UTL_HTTP.REQUEST('http://x') FROM dual"));
+        // 正常的 T-SQL 写法不受影响
+        assertEquals("SELECT TOP 10 city, SUM(pay_amount) AS gmv FROM sales_order GROUP BY city",
+                SqlGuard.check("SELECT TOP 10 city, SUM(pay_amount) AS gmv FROM sales_order GROUP BY city"));
+    }
 }

@@ -15,7 +15,13 @@ public final class SqlGuard {
     private static final Pattern FORBIDDEN = Pattern.compile(
             "\\b(INSERT|UPDATE|DELETE|MERGE|UPSERT|DROP|ALTER|CREATE|TRUNCATE|RENAME|GRANT|REVOKE|CALL|EXEC|EXECUTE"
                     + "|LOCK|UNLOCK|SHUTDOWN|BACKUP|RUNSCRIPT|SCRIPT|INTO|OUTFILE|DUMPFILE|LOAD_FILE"
-                    + "|FILE_READ|FILE_WRITE|CSVREAD|CSVWRITE|LINK_SCHEMA|SLEEP|BENCHMARK)\\b",
+                    + "|FILE_READ|FILE_WRITE|CSVREAD|CSVWRITE|LINK_SCHEMA|SLEEP|BENCHMARK"
+                    // SQL Server：执行系统命令、读外部数据源、阻塞等待
+                    + "|XP_\\w+|OPENROWSET|OPENQUERY|OPENDATASOURCE|OPENXML|BULK|WAITFOR"
+                    // PostgreSQL：读服务器文件、睡眠、跨库连接
+                    + "|PG_SLEEP\\w*|PG_READ_FILE|PG_READ_BINARY_FILE|PG_LS_DIR|LO_IMPORT|LO_EXPORT|DBLINK\\w*|COPY"
+                    // Oracle：网络 / 文件 / 系统包
+                    + "|UTL_\\w+|DBMS_\\w+)\\b",
             Pattern.CASE_INSENSITIVE);
 
     private SqlGuard() {}

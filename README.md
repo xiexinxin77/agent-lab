@@ -63,7 +63,7 @@ mvn test
 
 ## 连接自己的数据库
 
-不用改代码，设置环境变量即可（已在 MySQL 8.0 上验证）。
+不用改代码，设置环境变量即可（MySQL、PostgreSQL、SQL Server 均已实测，见下方支持列表）。
 
 **1. 建一个只读账号**（最重要的安全措施，SQL 校验只是第一道防线）
 
@@ -89,7 +89,27 @@ export BIZ_DB_TABLES=orders,customer,product   # 可选：只让 Agent 看这些
 - **把业务口径教给它**：在侧边栏“长期记忆”里添加，或者直接在对话里告诉它（“以后销售额指 pay_amount 之和”）。
 - MySQL 5.7 不支持 `WITH`（CTE）语句，模型能从系统提示词里的版本号看出来，但 8.0 更省心。
 
-**其他数据库**：PostgreSQL 等加上对应的 JDBC 驱动依赖即可（`describe_table` 取样例用的是 `LIMIT 3`，Oracle / SQL Server 需要改这一处）。这些我没有实测。
+### 支持的数据库
+
+| 数据库 | 状态 | BIZ_DB_URL 示例 |
+|---|---|---|
+| MySQL 8 | ✅ 已实测 | `jdbc:mysql://host:3306/db?useUnicode=true&characterEncoding=utf8` |
+| PostgreSQL 16 | ✅ 已实测 | `jdbc:postgresql://host:5432/db` |
+| SQL Server 2022 | ✅ 已实测 | `jdbc:sqlserver://host:1433;databaseName=db;encrypt=true;trustServerCertificate=true` |
+| H2 | ✅ 内置示例库 | — |
+| Oracle | ⚠️ 方言已适配，未实测，需自行加 `ojdbc8` 驱动依赖 | `jdbc:oracle:thin:@host:1521/service?remarksReporting=true` |
+| 其他（达梦、人大金仓等） | 加上 JDBC 驱动通常能用（按标准 SQL 处理），未实测 | — |
+
+不同数据库的差异集中在 `sql/Dialect.java`：取样例数据的语法（`LIMIT` / `TOP` / `FETCH FIRST`）、
+告诉模型的写 SQL 注意事项（比如 SQL Server 用 `TOP`、中文常量加 `N` 前缀）。新增一种数据库：加一个枚举值 + 驱动依赖。
+
+各库的注意点：
+
+- **SQL Server**：表/字段注释要写在扩展属性 `MS_Description` 里（SSMS 表设计器里的“说明”就是它），系统会自动读取。
+  只读账号：`CREATE LOGIN ...; CREATE USER ...; ALTER ROLE db_datareader ADD MEMBER ...`。
+  `trustServerCertificate=true` 只适合内网测试，生产环境请配好证书。默认只看登录用户的默认 schema（通常是 `dbo`）。
+- **PostgreSQL**：注释用 `COMMENT ON TABLE / COLUMN`。默认只看 `public`（或连接的 `currentSchema`）下的表。
+- **Oracle**：URL 里的 `remarksReporting=true` 是读取注释必需的。
 
 ## 目录结构
 

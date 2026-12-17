@@ -183,7 +183,7 @@ public class DataAgent {
 
     private String systemPrompt() {
         if (systemPrompt == null) {
-            systemPrompt = Prompts.system(schema.dialect());
+            systemPrompt = Prompts.system(schema.dialect(), schema.getDialect().getHints());
         }
         return systemPrompt;
     }
