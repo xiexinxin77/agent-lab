@@ -89,3 +89,31 @@ pre { margin: 6px 0; padding: 8px 10px; background: var(--code-bg); border-radiu
 .markdown table { border-collapse: collapse; margin: 8px 0; }
 .markdown th, .markdown td { border: 1px solid var(--border); padding: 4px 10px; }
 .markdown p { margin: 6px 0; }
+
+/* —— 图表与报表 —— */
+.answer-view { display: flex; flex-direction: column; gap: 12px; }
+.chart-card { margin: 0; border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px 8px; background: var(--panel); }
+.chart-card { position: relative; }
+.chart-card figcaption { font-size: 14px; font-weight: 600; margin-bottom: 4px; }
+.chart-card figcaption .muted { font-weight: 400; font-size: 12px; }
+.kpi-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; }
+.kpi-card { border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; background: var(--panel); }
+.kpi-title { font-size: 12px; color: var(--muted); }
+.kpi-value { font-size: 26px; font-weight: 600; margin-top: 4px; font-variant-numeric: tabular-nums; }
+.kpi-unit { font-size: 13px; font-weight: 400; color: var(--muted); margin-left: 4px; }
+.answer-actions { text-align: right; margin-top: 6px; }
+
+/* 导出：只打印选中的那条回答 */
+@media print {
+  body.printing .sidebar, body.printing .topbar, body.printing .composer, body.printing .trace,
+  body.printing .answer-actions, body.printing .bubble:not(.print-target), body.printing .empty { display: none !important; }
+  body.printing .layout, body.printing .main, body.printing .chat { display: block; height: auto; overflow: visible; }
+  body.printing .bubble.print-target { border: none; max-width: none; }
+  body.printing .chart-card, body.printing .kpi-card { break-inside: avoid; }
+}
+
+.dv-table { overflow: auto; max-height: 100%; }
+.dv-table table { border-collapse: collapse; font-size: 12px; }
+.dv-table th, .dv-table td { border-bottom: 1px solid var(--border); padding: 4px 12px; text-align: left; white-space: nowrap; }
+.dv-table th { background: var(--code-bg); position: sticky; top: 0; }
+.dv-table td.num { text-align: right; font-variant-numeric: tabular-nums; }

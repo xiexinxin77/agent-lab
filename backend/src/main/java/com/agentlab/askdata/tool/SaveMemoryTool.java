@@ -8,7 +8,7 @@ import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 
 @Component
-@Order(5)  // 工具顺序固定，请求前缀不变，便于命中模型厂商的前缀缓存
+@Order(6)  // 工具顺序固定，请求前缀不变，便于命中模型厂商的前缀缓存
 public class SaveMemoryTool implements AgentTool {
 
     private final LongTermMemory memory;

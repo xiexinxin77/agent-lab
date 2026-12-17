@@ -1,13 +1,13 @@
 <script setup>
 import { nextTick, onMounted, reactive, ref } from 'vue'
 import { getJson, sendJson, streamChat } from './api'
-import { renderMarkdown } from './markdown'
 import AgentTrace from './components/AgentTrace.vue'
+import AnswerView from './components/AnswerView.vue'
 
 const newSessionId = () => 's-' + Math.random().toString(36).slice(2, 10)
 
 const sessionId = ref(newSessionId())
-const messages = ref([])          // { role: 'user', text } | { role: 'assistant', events, answer, running }
+const messages = ref([])          // { role: 'user', text } | { role: 'assistant', events, charts, answer, running }
 const input = ref('')
 const busy = ref(false)
 const config = ref(null)
@@ -17,7 +17,9 @@ const newMemory = reactive({ content: '', keywords: '' })
 const chatEl = ref(null)
 
 const examples = [
+  '生成一份最近 6 个月的销售报表',
   '最近 30 天的 GMV 是多少？',
+  '近 12 个月各品类 GMV 趋势图',
   '上个月各品类的毛利率，按从高到低排',
   '哪个大区的金卡客户客单价最高？',
   '以后金额都用万元展示，保留两位小数'
@@ -39,13 +41,14 @@ async function send(text) {
   input.value = ''
   busy.value = true
   messages.value.push({ role: 'user', text: q })
-  const reply = reactive({ role: 'assistant', events: [], answer: '', running: true })
+  const reply = reactive({ role: 'assistant', events: [], charts: [], answer: '', running: true })
   messages.value.push(reply)
   scrollToBottom()
   try {
     await streamChat(sessionId.value, q, (ev) => {
       if (ev.type === 'answer') reply.answer = ev.content
       else reply.events.push(ev)
+      if (ev.type === 'tool_result' && ev.name === 'render_chart' && !ev.error) reply.charts.push(ev.data)
       if (ev.type === 'tool_result' && ev.name === 'save_memory') loadMemories()
       scrollToBottom()
     })
@@ -79,6 +82,18 @@ async function newChat() {
   await sendJson(`/api/sessions/${sessionId.value}`, 'DELETE')
   sessionId.value = newSessionId()
   messages.value = []
+}
+
+/** 只打印这一条回答（浏览器的打印对话框里可以“另存为 PDF”） */
+function exportAnswer(e) {
+  const bubble = e.target.closest('.bubble')
+  bubble.classList.add('print-target')
+  document.body.classList.add('printing')
+  window.addEventListener('afterprint', () => {
+    bubble.classList.remove('print-target')
+    document.body.classList.remove('printing')
+  }, { once: true })
+  window.print()
 }
 
 function onKeydown(e) {
@@ -155,7 +170,10 @@ onMounted(loadSidebar)
           <div v-if="m.role === 'user'" class="bubble user">{{ m.text }}</div>
           <div v-else class="bubble assistant">
             <AgentTrace :events="m.events" :running="m.running" />
-            <div v-if="m.answer" class="answer markdown" v-html="renderMarkdown(m.answer)" />
+            <AnswerView v-if="m.answer || m.charts.length" class="answer" :answer="m.answer" :charts="m.charts" />
+            <div v-if="m.answer && !m.running" class="answer-actions">
+              <button class="link" @click="exportAnswer">导出 PDF</button>
+            </div>
           </div>
         </template>
       </div>

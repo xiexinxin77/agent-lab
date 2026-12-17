@@ -10,6 +10,7 @@ const toolNames = {
   list_tables: '查看有哪些表',
   describe_table: '查看表结构',
   run_sql: '执行 SQL',
+  render_chart: '生成图表',
   search_memory: '检索记忆',
   save_memory: '保存记忆'
 }
@@ -80,12 +81,15 @@ const toolCount = computed(() => props.events.filter((e) => e.type === 'tool_cal
             <code>{{ it.call.name }}</code>
             <span v-if="it.call.arguments?.purpose" class="muted">— {{ it.call.arguments.purpose }}</span>
           </div>
-          <pre v-if="it.call.name === 'run_sql'" class="sql">{{ it.call.arguments.sql }}</pre>
+          <pre v-if="it.call.name === 'run_sql' || it.call.name === 'render_chart'" class="sql">{{ it.call.arguments.sql }}</pre>
           <pre v-else-if="Object.keys(it.call.arguments || {}).length" class="args">{{ JSON.stringify(it.call.arguments, null, 2) }}</pre>
 
           <div v-if="!it.result" class="muted pulse">执行中…</div>
           <div v-else-if="it.result.error" class="error">{{ it.result.content }}</div>
           <ResultTable v-else-if="it.call.name === 'run_sql'" :data="it.result.data" />
+          <div v-else-if="it.call.name === 'render_chart'" class="muted small">
+            📊 {{ it.result.data.title }}（{{ it.result.data.chart_type }}，{{ it.result.data.rows.length }} 行数据）→ 见下方回答
+          </div>
           <details v-else>
             <summary class="muted">查看返回结果</summary>
             <pre class="args">{{ JSON.stringify(it.result.data, null, 2) }}</pre>

@@ -14,7 +14,7 @@ import java.util.List;
  * 自动召回 = 框架替模型决定看什么；工具检索 = 模型自己决定什么时候查、查什么。
  */
 @Component
-@Order(4)  // 工具顺序固定，请求前缀不变，便于命中模型厂商的前缀缓存
+@Order(5)  // 工具顺序固定，请求前缀不变，便于命中模型厂商的前缀缓存
 public class SearchMemoryTool implements AgentTool {
 
     private final LongTermMemory memory;

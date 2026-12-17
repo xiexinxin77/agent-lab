@@ -1,32 +1,25 @@
 package com.agentlab.askdata.tool;
 
 import com.agentlab.askdata.config.AskDataProperties;
-import com.agentlab.askdata.sql.SqlGuard;
+import com.agentlab.askdata.sql.QueryService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import org.springframework.beans.factory.annotation.Qualifier;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 
-import java.math.BigDecimal;
-import java.sql.ResultSetMetaData;
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 
 @Component
 @Order(3)  // 工具顺序固定，请求前缀不变，便于命中模型厂商的前缀缓存
 public class RunSqlTool implements AgentTool {
 
-    private final JdbcTemplate biz;
+    private final QueryService queries;
     private final ObjectMapper mapper;
     private final int maxRows;
 
-    public RunSqlTool(@Qualifier("bizJdbcTemplate") JdbcTemplate biz, ObjectMapper mapper, AskDataProperties props) {
-        this.biz = biz;
+    public RunSqlTool(QueryService queries, ObjectMapper mapper, AskDataProperties props) {
+        this.queries = queries;
         this.mapper = mapper;
         this.maxRows = props.getAgent().getMaxResultRows();
     }
@@ -50,51 +43,18 @@ public class RunSqlTool implements AgentTool {
 
     @Override
     public ToolResult execute(JsonNode args) {
-        String sql;
+        Map<String, Object> result;
         try {
-            sql = SqlGuard.check(args.path("sql").asText(null));
+            result = queries.query(args.path("sql").asText(null), maxRows);
         } catch (IllegalArgumentException e) {
             return ToolResult.error("SQL 未通过安全检查：" + e.getMessage());
+        } catch (Exception e) {
+            return ToolResult.error("SQL 执行失败：" + QueryService.rootMessage(e));
         }
         try {
-            Map<String, Object> result = biz.query(sql, rs -> {
-                ResultSetMetaData md = rs.getMetaData();
-                List<String> columns = new ArrayList<>();
-                for (int i = 1; i <= md.getColumnCount(); i++) {
-                    columns.add(md.getColumnLabel(i));
-                }
-                List<List<Object>> rows = new ArrayList<>();
-                boolean truncated = false;
-                while (rs.next()) {
-                    if (rows.size() >= maxRows) {
-                        truncated = true;
-                        break;
-                    }
-                    List<Object> row = new ArrayList<>();
-                    for (int i = 1; i <= columns.size(); i++) {
-                        row.add(toJsonFriendly(rs.getObject(i)));
-                    }
-                    rows.add(row);
-                }
-                Map<String, Object> r = new LinkedHashMap<>();
-                r.put("columns", columns);
-                r.put("rows", rows);
-                r.put("row_count", rows.size());
-                r.put("truncated", truncated);
-                return r;
-            });
             return ToolResult.ok(mapper.writeValueAsString(result), result);
         } catch (Exception e) {
-            Throwable root = e;
-            while (root.getCause() != null) root = root.getCause();
-            return ToolResult.error("SQL 执行失败：" + root.getMessage());
+            return ToolResult.error(e.getMessage());
         }
-    }
-
-    private static Object toJsonFriendly(Object v) {
-        if (v == null || v instanceof Number || v instanceof Boolean || v instanceof String) {
-            return v instanceof BigDecimal ? ((BigDecimal) v).stripTrailingZeros().toPlainString() : v;
-        }
-        return v.toString();  // 日期、时间等统一转字符串
     }
 }

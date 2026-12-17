@@ -41,5 +41,11 @@ public final class Schema {
         return this;
     }
 
+    public Schema bool(String name, String description, boolean isRequired) {
+        props.putObject(name).put("type", "boolean").put("description", description);
+        if (isRequired) required.add(name);
+        return this;
+    }
+
     public ObjectNode build() { return root; }
 }

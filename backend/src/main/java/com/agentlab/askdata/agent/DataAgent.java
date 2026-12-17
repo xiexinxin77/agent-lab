@@ -132,7 +132,7 @@ public class DataAgent {
                         .with("id", call.getId()).with("name", call.getName()).with("arguments", args));
 
                 ToolResult result = tools.execute(call);
-                if ("run_sql".equals(call.getName()) && !result.isError()) {
+                if (("run_sql".equals(call.getName()) || "render_chart".equals(call.getName())) && !result.isError()) {
                     turn.addSql(args.path("sql").asText());
                 }
                 turn.add(Messages.tool(call.getId(), result.getForModel()));

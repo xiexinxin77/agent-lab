@@ -7,17 +7,18 @@
 | 概念 | 在本项目里是什么 | 代码入口 |
 |---|---|---|
 | Agent 主循环 | 模型 → 调工具 → 看结果 → 再决策，直到给出答案 | `agent/DataAgent.java` |
-| Function Calling | 5 个工具：`list_tables` `describe_table` `run_sql` `search_memory` `save_memory` | `tool/` |
+| Function Calling | 6 个工具：`list_tables` `describe_table` `run_sql` `render_chart` `search_memory` `save_memory` | `tool/` |
 | 短期记忆 | 会话上下文，超长自动压缩成摘要 | `memory/Session.java` `agent/ContextCompactor.java` |
 | 长期记忆 | 业务口径/偏好，跨会话保存，提问时自动召回 | `memory/LongTermMemory.java` |
 | 问答 (NL2SQL) | 提示词 + 工具 + SQL 安全校验 | `agent/Prompts.java` `sql/SqlGuard.java` |
+| 可视化报表 | 模型给“SQL + 图表配置”，数据直接从库到图；多张图 + 指标卡 + 解读组成报表，可导出 PDF | `tool/RenderChartTool.java` `frontend/src/charts.js` |
 
 👉 **先读 [docs/learning-guide.md](docs/learning-guide.md)**，里面按顺序讲了每个概念和对应代码，还有练习题。
 
 ## 技术栈
 
 - 后端：Java 8 + Spring Boot 2.7 + JdbcTemplate + H2（内置电商示例数据）
-- 前端：Vue 3 + Vite（无 UI 框架，代码少、好读）
+- 前端：Vue 3 + Vite + ECharts（无 UI 框架，代码少、好读）
 - 大模型：任意 **OpenAI 兼容接口** —— DeepSeek、通义千问、Kimi、智谱、Ollama 本地模型……
   没有用任何 SDK，HTTP 请求是手写的，方便你看清 function calling 的报文。
 
@@ -51,7 +52,7 @@ npm install
 npm run dev
 ```
 
-打开 http://localhost:5173 ，点示例问题试试。
+打开 http://localhost:5173 ，点示例问题试试，比如“生成一份最近 6 个月的销售报表”。
 
 **3. 跑测试**（不需要 API Key，用 Mockito 模拟大模型）
 
@@ -79,9 +80,9 @@ Agent 是靠表和字段的**注释**理解业务含义的，注释写得越清�
 backend/src/main/java/com/agentlab/askdata/
 ├── agent/      Agent 主循环、提示词、上下文压缩、事件
 ├── llm/        OpenAI 兼容客户端（手写 HTTP）、消息构造
-├── tool/       工具接口、注册表、5 个工具实现
+├── tool/       工具接口、注册表、6 个工具实现（含图表）
 ├── memory/     短期记忆（会话）+ 长期记忆（数据库）
-├── sql/        SQL 安全校验、表结构读取
+├── sql/        SQL 安全校验、查询执行、表结构读取
 ├── config/     配置、双数据源（应用库 / 业务库）
 └── web/        SSE 对话接口、侧边栏接口
 backend/src/main/resources/db/   示例库建表和数据、记忆表
