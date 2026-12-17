@@ -21,6 +21,8 @@ public class AskDataProperties {
         private String model = "deepseek-chat";
         private double temperature = 0.1;
         private int timeoutSeconds = 120;
+        /** 是否用流式（stream: true）调用模型，逐字推送给前端 */
+        private boolean stream = true;
 
         public String getBaseUrl() { return baseUrl; }
         public void setBaseUrl(String baseUrl) { this.baseUrl = baseUrl; }
@@ -34,6 +36,8 @@ public class AskDataProperties {
         public void setTemperature(double temperature) { this.temperature = temperature; }
         public int getTimeoutSeconds() { return timeoutSeconds; }
         public void setTimeoutSeconds(int timeoutSeconds) { this.timeoutSeconds = timeoutSeconds; }
+        public boolean isStream() { return stream; }
+        public void setStream(boolean stream) { this.stream = stream; }
     }
 
     public static class Agent {

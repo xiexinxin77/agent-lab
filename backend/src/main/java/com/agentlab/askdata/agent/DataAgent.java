@@ -3,6 +3,7 @@ package com.agentlab.askdata.agent;
 import com.agentlab.askdata.config.AskDataProperties;
 import com.agentlab.askdata.llm.LlmClient;
 import com.agentlab.askdata.llm.LlmResponse;
+import com.agentlab.askdata.llm.LlmStreamListener;
 import com.agentlab.askdata.llm.Messages;
 import com.agentlab.askdata.llm.ToolCall;
 import com.agentlab.askdata.memory.ConversationStore;
@@ -106,13 +107,14 @@ public class DataAgent {
             listener.onEvent(AgentEvent.of("step").with("step", step));
 
             // —— ② 调用模型 ——
-            LlmResponse resp = llm.chat(session.buildMessages(systemPrompt(), turn), toolSchemas);
+            LlmResponse resp = llm.chat(session.buildMessages(systemPrompt(), turn), toolSchemas,
+                    forwardDeltas(step, listener));
             promptTokens += resp.getPromptTokens();
             completionTokens += resp.getCompletionTokens();
             turn.add(resp.getAssistantMessage());
 
             if (notBlank(resp.getReasoningContent())) {
-                listener.onEvent(AgentEvent.of("reasoning").with("content", resp.getReasoningContent()));
+                listener.onEvent(AgentEvent.of("reasoning").with("step", step).with("content", resp.getReasoningContent()));
             }
 
             if (!resp.hasToolCalls()) {
@@ -122,7 +124,7 @@ public class DataAgent {
             }
 
             if (notBlank(resp.getContent())) {
-                listener.onEvent(AgentEvent.of("text").with("content", resp.getContent()));
+                listener.onEvent(AgentEvent.of("text").with("step", step).with("content", resp.getContent()));
             }
 
             // —— ③ 执行模型要求的每一个工具调用（一次可能有多个），结果逐条追加 ——
@@ -147,7 +149,8 @@ public class DataAgent {
 
         // —— 超过最大步数：不再给工具，让模型基于已有信息作答，防止无限循环 ——
         turn.add(Messages.user("（系统提示：已达到最大工具调用次数。请不要再调用工具，基于已有信息直接回答；信息不足就说明还缺什么。）"));
-        LlmResponse last = llm.chat(session.buildMessages(systemPrompt(), turn), null);
+        LlmResponse last = llm.chat(session.buildMessages(systemPrompt(), turn), null,
+                forwardDeltas(cfg.getMaxSteps() + 1, listener));
         turn.add(last.getAssistantMessage());
         finish(session, turn, last.getContent(),
                 promptTokens + last.getPromptTokens(), completionTokens + last.getCompletionTokens(),
@@ -164,6 +167,26 @@ public class DataAgent {
                 .with("prompt_tokens", promptTokens)
                 .with("completion_tokens", completionTokens)
                 .with("session_turns", session.turnCount()));
+    }
+
+    /**
+     * 流式调用时把模型吐出的文字片段实时转成事件推给前端：
+     *   reasoning_delta  思考过程片段
+     *   content_delta    正文片段——此时还不知道是最终回答还是“调用工具前说的话”，
+     *                    流结束后会再发一个完整的 text（有工具调用）或 answer（最终回答）事件来定性。
+     */
+    private LlmStreamListener forwardDeltas(int step, AgentListener listener) {
+        return new LlmStreamListener() {
+            @Override
+            public void onReasoningDelta(String delta) {
+                listener.onEvent(AgentEvent.of("reasoning_delta").with("step", step).with("delta", delta));
+            }
+
+            @Override
+            public void onContentDelta(String delta) {
+                listener.onEvent(AgentEvent.of("content_delta").with("step", step).with("delta", delta));
+            }
+        };
     }
 
     /** 召回的记忆和当前日期放在用户消息里（而不是系统提示词里），保持系统提示词稳定 */

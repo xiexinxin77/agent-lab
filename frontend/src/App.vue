@@ -46,8 +46,7 @@ async function send(text) {
   scrollToBottom()
   try {
     await streamChat(sessionId.value, q, (ev) => {
-      if (ev.type === 'answer') reply.answer = ev.content
-      else reply.events.push(ev)
+      onAgentEvent(reply, ev)
       if (ev.type === 'tool_result' && ev.name === 'render_chart' && !ev.error) reply.charts.push(ev.data)
       if (ev.type === 'tool_result' && ev.name === 'save_memory') loadMemories()
       scrollToBottom()
@@ -58,6 +57,34 @@ async function send(text) {
     reply.running = false
     busy.value = false
     loadMemories()   // 刷新记忆的命中次数
+  }
+}
+
+/**
+ * 处理一条事件。流式片段的规则：
+ *   reasoning_delta → 拼到当前这一步的“思考过程”里，随后到达的完整 reasoning 只用来校正
+ *   content_delta   → 先当作回答逐字显示；如果这一步最后是工具调用（收到 text），
+ *                     这段话挪进执行过程；收到 answer 时用完整内容覆盖
+ */
+function onAgentEvent(reply, ev) {
+  const last = reply.events[reply.events.length - 1]
+  if (ev.type === 'reasoning_delta') {
+    if (last?.type === 'reasoning' && last.streaming && last.step === ev.step) last.content += ev.delta
+    else reply.events.push({ type: 'reasoning', step: ev.step, content: ev.delta, streaming: true })
+  } else if (ev.type === 'reasoning') {
+    if (last?.type === 'reasoning' && last.streaming && last.step === ev.step) {
+      last.content = ev.content
+      last.streaming = false
+    } else reply.events.push(ev)
+  } else if (ev.type === 'content_delta') {
+    reply.answer += ev.delta
+  } else if (ev.type === 'text') {
+    reply.answer = ''
+    reply.events.push(ev)
+  } else if (ev.type === 'answer') {
+    reply.answer = ev.content ?? ''
+  } else {
+    reply.events.push(ev)
   }
 }
 

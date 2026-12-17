@@ -9,7 +9,9 @@ import java.util.Map;
  *   memory_recall  召回了哪些长期记忆
  *   compaction     短期记忆被压缩成摘要
  *   step           第 N 次调用模型
- *   reasoning      推理模型的思考过程（reasoning_content）
+ *   reasoning_delta 流式：思考过程片段
+ *   content_delta  流式：正文片段（之后由 text 或 answer 定性）
+ *   reasoning      推理模型的思考过程（reasoning_content，完整）
  *   text           模型在调用工具前说的话
  *   tool_call      模型请求调用工具
  *   tool_result    工具执行结果

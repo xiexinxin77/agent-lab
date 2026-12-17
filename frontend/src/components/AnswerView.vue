@@ -17,7 +17,8 @@ const blocks = computed(() => {
   const used = new Set()
   const raw = []
   let last = 0
-  const text = props.answer || ''
+  // 流式输出时末尾可能是还没写完的占位符（如 "{{chart:"），先藏起来，写完再显示
+  const text = (props.answer || '').replace(/\{\{[^}]*\}?$/, '')
   for (const m of text.matchAll(PLACEHOLDER)) {
     raw.push({ kind: 'md', text: text.slice(last, m.index) })
     const chart = byId[m[1]]

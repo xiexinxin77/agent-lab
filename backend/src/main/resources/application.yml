@@ -30,6 +30,8 @@ askdata:
     model: ${LLM_MODEL:deepseek-chat}
     temperature: 0.1
     timeout-seconds: 120
+    # 流式输出：模型边生成边推给前端（打字机效果）。个别接口不支持 stream 时改成 false
+    stream: ${LLM_STREAM:true}
   agent:
     max-steps: 8                  # 一次提问里最多几轮 “模型 → 工具 → 模型”
     max-turns-before-compact: 10  # 短期记忆超过多少轮对话就压缩成摘要
