@@ -1,4 +1,4 @@
--- 长期记忆：业务口径、用户偏好、纠错经验等，跨会话保留
+-- 长期记忆：业务口径、用户偏好、纠错经验等，跨会话保留（示例口径由 SampleMemorySeeder 写入）
 CREATE TABLE IF NOT EXISTS agent_memory (
     id          BIGINT AUTO_INCREMENT PRIMARY KEY,
     category    VARCHAR(32)   NOT NULL,          -- glossary 业务口径 / preference 偏好 / lesson 经验

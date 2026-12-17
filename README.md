@@ -63,16 +63,33 @@ mvn test
 
 ## 连接自己的数据库
 
-把业务库换成你的 MySQL（**强烈建议用只读账号**）：
+不用改代码，设置环境变量即可（已在 MySQL 8.0 上验证）。
+
+**1. 建一个只读账号**（最重要的安全措施，SQL 校验只是第一道防线）
+
+```sql
+CREATE USER 'askdata_ro'@'%' IDENTIFIED BY '强密码';
+GRANT SELECT ON your_db.* TO 'askdata_ro'@'%';
+```
+
+**2. 设置环境变量后启动后端**
 
 ```bash
 export BIZ_DB_URL='jdbc:mysql://localhost:3306/your_db?useUnicode=true&characterEncoding=utf8'
-export BIZ_DB_USER=readonly
-export BIZ_DB_PASSWORD=xxx
-export BIZ_DB_INIT_SAMPLE=false
+export BIZ_DB_USER=askdata_ro
+export BIZ_DB_PASSWORD=强密码
+export BIZ_DB_INIT_SAMPLE=false            # 不再灌示例数据，也不预置示例的业务口径
+export BIZ_DB_TABLES=orders,customer,product   # 可选：只让 Agent 看这些表，留空 = 全部
 ```
 
-Agent 是靠表和字段的**注释**理解业务含义的，注释写得越清楚，效果越好。
+**3. 效果好不好，主要看这几点**
+
+- **表和字段注释**：Agent 靠 `COMMENT` 理解业务含义。`status` 字段写上“1=已支付 2=已退款”，比任何提示词都管用。
+- **表不要太多**：几百张表时用 `BIZ_DB_TABLES` 圈定范围；更好的做法是 Schema 向量检索（见学习指南的练习）。
+- **把业务口径教给它**：在侧边栏“长期记忆”里添加，或者直接在对话里告诉它（“以后销售额指 pay_amount 之和”）。
+- MySQL 5.7 不支持 `WITH`（CTE）语句，模型能从系统提示词里的版本号看出来，但 8.0 更省心。
+
+**其他数据库**：PostgreSQL 等加上对应的 JDBC 驱动依赖即可（`describe_table` 取样例用的是 `LIMIT 3`，Oracle / SQL Server 需要改这一处）。这些我没有实测。
 
 ## 目录结构
 

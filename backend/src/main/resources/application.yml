@@ -14,7 +14,6 @@ spring:
     init:
       mode: always
       schema-locations: classpath:db/app-schema.sql
-      data-locations: classpath:db/app-data.sql
       encoding: UTF-8
 
 askdata:
@@ -43,3 +42,6 @@ askdata:
     username: ${BIZ_DB_USER:sa}
     password: ${BIZ_DB_PASSWORD:}
     init-sample-data: ${BIZ_DB_INIT_SAMPLE:true}
+    # 只让 Agent 看到这些表（逗号分隔，留空 = 全部）。表很多时用它聚焦，减少干扰和 token。
+    # 注意这不是安全边界：真正的权限控制靠数据库账号的 GRANT。
+    include-tables: ${BIZ_DB_TABLES:}

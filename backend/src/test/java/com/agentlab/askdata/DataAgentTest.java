@@ -116,6 +116,21 @@ class DataAgentTest {
         assertTrue(hits.get(0).getContent().contains("毛利"));
     }
 
+    @Test
+    void saveMemoryToolPersistsAndIsRecalled() {
+        when(llm.chat(anyList(), any())).thenReturn(
+                toolCallResponse("m1", "save_memory",
+                        "{\"category\":\"glossary\",\"content\":\"复购客户指 30 天内下单 2 次及以上的客户\",\"keywords\":\"复购,复购率\"}"),
+                answer("好的，记住了"));
+        List<AgentEvent> events = new ArrayList<>();
+        agent.chat("s3", "以后复购按 30 天内下单两次算", events::add);
+        AgentEvent saved = events.stream()
+                .filter(e -> "tool_result".equals(e.getType()) && "save_memory".equals(e.getData().get("name")))
+                .findFirst().get();
+        assertEquals(false, saved.getData().get("error"), String.valueOf(saved.getData()));
+        assertTrue(memory.search("上个月复购率多少", 3).get(0).getContent().contains("复购"));
+    }
+
     private LlmResponse toolCallResponse(String id, String name, String args) {
         ObjectNode msg = Messages.assistant(null);
         ArrayNode calls = msg.putArray("tool_calls");

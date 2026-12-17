@@ -20,10 +20,14 @@ public class SchemaService {
 
     private final JdbcTemplate biz;
     private final String bizUrl;
+    private final java.util.Set<String> includeTables = new java.util.HashSet<>();
 
     public SchemaService(@Qualifier("bizJdbcTemplate") JdbcTemplate biz, AskDataProperties props) {
         this.biz = biz;
         this.bizUrl = props.getBizDb().getUrl();
+        for (String t : props.getBizDb().getIncludeTables()) {
+            if (t != null && !t.trim().isEmpty()) includeTables.add(t.trim().toLowerCase());
+        }
     }
 
     /** 数据库方言，比如 "H2 2.1.214" / "MySQL 8.0.36"，告诉模型该写哪种 SQL */
@@ -44,8 +48,12 @@ public class SchemaService {
             DatabaseMetaData md = c.getMetaData();
             try (ResultSet rs = md.getTables(c.getCatalog(), c.getSchema(), "%", new String[]{"TABLE", "VIEW"})) {
                 while (rs.next()) {
+                    String name = rs.getString("TABLE_NAME");
+                    if (!includeTables.isEmpty() && !includeTables.contains(name.toLowerCase())) {
+                        continue;
+                    }
                     Map<String, Object> t = new LinkedHashMap<>();
-                    t.put("table", rs.getString("TABLE_NAME"));
+                    t.put("table", name);
                     t.put("comment", nullToEmpty(rs.getString("REMARKS")));
                     out.add(t);
                 }

@@ -7,7 +7,6 @@ import org.springframework.jdbc.support.KeyHolder;
 import org.springframework.stereotype.Service;
 
 import java.sql.PreparedStatement;
-import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -35,7 +34,7 @@ public class LongTermMemory {
         app.update(con -> {
             PreparedStatement ps = con.prepareStatement(
                     "INSERT INTO agent_memory (category, content, keywords) VALUES (?, ?, ?)",
-                    Statement.RETURN_GENERATED_KEYS);
+                    new String[]{"id"});   // 只取 id：H2 会把所有带默认值的列（如 created_at）都当成生成列返回
             ps.setString(1, category);
             ps.setString(2, content);
             ps.setString(3, keywords == null ? "" : keywords);

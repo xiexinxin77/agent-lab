@@ -60,6 +60,7 @@ public class AskDataProperties {
         private String username;
         private String password;
         private boolean initSampleData = true;
+        private java.util.List<String> includeTables = new java.util.ArrayList<>();
 
         public String getUrl() { return url; }
         public void setUrl(String url) { this.url = url; }
@@ -69,5 +70,7 @@ public class AskDataProperties {
         public void setPassword(String password) { this.password = password; }
         public boolean isInitSampleData() { return initSampleData; }
         public void setInitSampleData(boolean initSampleData) { this.initSampleData = initSampleData; }
+        public java.util.List<String> getIncludeTables() { return includeTables; }
+        public void setIncludeTables(java.util.List<String> includeTables) { this.includeTables = includeTables; }
     }
 }
