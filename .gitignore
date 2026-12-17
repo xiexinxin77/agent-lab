@@ -1,0 +1,19 @@
+# Java
+backend/target/
+*.class
+*.log
+backend/data/
+
+# Node
+frontend/node_modules/
+frontend/dist/
+
+# IDE
+.idea/
+*.iml
+.vscode/
+.DS_Store
+
+# 本地密钥
+.env
+.env.*

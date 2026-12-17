@@ -1,0 +1,42 @@
+server:
+  port: 8080
+
+spring:
+  # 应用自身的库：存长期记忆等。默认内存 H2，重启即清空；想持久化改成 jdbc:h2:file:./data/app
+  datasource:
+    url: jdbc:h2:mem:app;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1
+    username: sa
+    password:
+  sql:
+    init:
+      mode: always
+      schema-locations: classpath:db/app-schema.sql
+      data-locations: classpath:db/app-data.sql
+      encoding: UTF-8
+
+askdata:
+  llm:
+    # 任何 OpenAI 兼容接口都可以：
+    #   DeepSeek : https://api.deepseek.com            model: deepseek-chat
+    #   通义千问  : https://dashscope.aliyuncs.com/compatible-mode   model: qwen-plus
+    #   Kimi     : https://api.moonshot.cn             model: moonshot-v1-32k
+    #   智谱      : https://open.bigmodel.cn/api/paas/v4  (注意它的路径没有 /v1，见 chat-path)
+    #   Ollama   : http://localhost:11434               model: qwen2.5:14b
+    base-url: ${LLM_BASE_URL:https://api.deepseek.com}
+    chat-path: ${LLM_CHAT_PATH:/v1/chat/completions}
+    api-key: ${LLM_API_KEY:}
+    model: ${LLM_MODEL:deepseek-chat}
+    temperature: 0.1
+    timeout-seconds: 120
+  agent:
+    max-steps: 8                  # 一次提问里最多几轮 “模型 → 工具 → 模型”
+    max-turns-before-compact: 10  # 短期记忆超过多少轮对话就压缩成摘要
+    keep-recent-turns: 4          # 压缩时保留最近几轮原文
+    max-result-rows: 200          # run_sql 最多返回给模型的行数
+    recall-limit: 5               # 每次提问自动召回几条长期记忆
+  # 被查询的业务库（Agent 只读访问）。默认是内置的电商示例数据。
+  biz-db:
+    url: ${BIZ_DB_URL:jdbc:h2:mem:biz;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1}
+    username: ${BIZ_DB_USER:sa}
+    password: ${BIZ_DB_PASSWORD:}
+    init-sample-data: ${BIZ_DB_INIT_SAMPLE:true}
