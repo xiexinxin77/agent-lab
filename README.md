@@ -127,6 +127,7 @@ backend/src/main/java/com/agentlab/askdata/
 backend/src/main/resources/db/   示例库建表和数据、记忆表
 frontend/src/                    Vue 3 页面
 docs/learning-guide.md           学习指南
+docs/conversation-persistence.md 会话持久化方案（数据库表设计 + 代码设计，未实现）
 ```
 
 ## 接口一览

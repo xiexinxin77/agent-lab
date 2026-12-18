@@ -102,6 +102,9 @@ for step in 1..maxSteps:
 
 在浏览器打开 `http://localhost:8080/api/sessions/{会话id}` 可以看到某个会话的全部原始消息。
 
+> 注意：会话现在只存在后端内存里，会一直占着内存，重启也会丢。怎么把它存进数据库，
+> 见 [会话持久化方案](conversation-persistence.md)。
+
 ### 4.2 长期记忆（跨会话知识）
 
 代码：`memory/LongTermMemory.java`、`tool/SaveMemoryTool.java`、`tool/SearchMemoryTool.java`
