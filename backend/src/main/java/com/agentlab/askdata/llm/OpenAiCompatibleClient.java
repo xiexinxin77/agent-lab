@@ -1,36 +1,31 @@
 package com.agentlab.askdata.llm;
 
 import com.agentlab.askdata.config.AskDataProperties;
-import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import okhttp3.MediaType;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.RequestBody;
+import okhttp3.Response;
+import okhttp3.ResponseBody;
+import okhttp3.sse.EventSource;
+import okhttp3.sse.EventSourceListener;
+import okhttp3.sse.EventSources;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.boot.web.client.RestTemplateBuilder;
-import org.springframework.http.HttpEntity;
-import org.springframework.http.HttpHeaders;
-import org.springframework.http.HttpMethod;
-import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
-import org.springframework.web.client.HttpStatusCodeException;
-import org.springframework.web.client.RestTemplate;
 
-import java.io.BufferedReader;
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.InputStreamReader;
-import java.nio.charset.StandardCharsets;
-import java.time.Duration;
-import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
-import java.util.Map;
-import java.util.TreeMap;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 
 /**
- * 手写的 OpenAI 兼容协议客户端（POST {baseUrl}/v1/chat/completions）。
- * 没用任何 SDK，就是为了让你看清 function calling 在 HTTP 层面长什么样。
+ * 手写的 OpenAI 兼容协议客户端（POST {baseUrl}/v1/chat/completions），HTTP 用 OkHttp。
+ * 没用任何大模型 SDK，就是为了让你看清 function calling 和流式输出在 HTTP 层面长什么样。
  *
  * 请求体：
  * <pre>
@@ -41,46 +36,69 @@ import java.util.TreeMap;
  * }
  * </pre>
  * 模型想调用工具时，返回 finish_reason = "tool_calls"，message.tool_calls 里是要调的函数和参数。
- * 加上 "stream": true 后，响应变成 SSE 流，见 {@link #chat(List, ArrayNode, LlmStreamListener)}。
+ *
+ * <h3>流式输出的整条链路（两段 SSE）</h3>
+ * <pre>
+ *  大模型 ──SSE──▶ 本类（OkHttp EventSource）──回调──▶ DataAgent ──AgentEvent──▶ ChatController(SseEmitter) ──SSE──▶ 浏览器
+ *          ①                    onEvent(data)        onContentDelta                         ②
+ * </pre>
+ * ① 我们是客户端：OkHttp 读大模型的 SSE，每收到一条 "data: {...}" 就回调一次 onEvent；
+ * ② 我们是服务端：SseEmitter 把 content_delta 等事件再推给浏览器。
  */
 @Component
 public class OpenAiCompatibleClient implements LlmClient {
 
     private static final Logger log = LoggerFactory.getLogger(OpenAiCompatibleClient.class);
+    private static final MediaType JSON = MediaType.get("application/json; charset=utf-8");
 
     private final AskDataProperties.Llm cfg;
     private final ObjectMapper mapper;
-    private final RestTemplate http;
+    /** OkHttpClient 自带连接池和线程池，全局一个就够 */
+    private final OkHttpClient http;
 
-    public OpenAiCompatibleClient(AskDataProperties props, ObjectMapper mapper, RestTemplateBuilder builder) {
+    public OpenAiCompatibleClient(AskDataProperties props, ObjectMapper mapper) {
         this.cfg = props.getLlm();
         this.mapper = mapper;
-        this.http = builder
-                .setConnectTimeout(Duration.ofSeconds(10))
-                .setReadTimeout(Duration.ofSeconds(cfg.getTimeoutSeconds()))
+        this.http = new OkHttpClient.Builder()
+                .connectTimeout(10, TimeUnit.SECONDS)
+                .writeTimeout(30, TimeUnit.SECONDS)
+                // 流式下 readTimeout 是"两个数据包之间最多等多久"，不是整个回答的总时长
+                .readTimeout(cfg.getTimeoutSeconds(), TimeUnit.SECONDS)
                 .build();
     }
+
+    // ------------------------------------------------------------------ 非流式
 
     @Override
     public LlmResponse chat(List<ObjectNode> messages, ArrayNode tools) {
         ObjectNode body = buildBody(messages, tools);
         log.debug("LLM request: {}", body);
-        JsonNode resp;
-        try {
-            resp = http.postForObject(url(), new HttpEntity<>(body, headers()), JsonNode.class);
-        } catch (HttpStatusCodeException e) {
-            throw new LlmException("LLM 接口返回 " + e.getRawStatusCode() + "：" + e.getResponseBodyAsString(), e);
-        } catch (Exception e) {
+        try (Response resp = http.newCall(buildRequest(body)).execute()) {
+            String text = bodyString(resp);
+            if (!resp.isSuccessful()) {
+                throw new LlmException("LLM 接口返回 " + resp.code() + "：" + text);
+            }
+            log.debug("LLM response: {}", text);
+            return LlmResponses.parse(mapper, mapper.readTree(text));
+        } catch (IOException e) {
             throw new LlmException("调用 LLM 失败：" + e.getMessage(), e);
         }
-        log.debug("LLM response: {}", resp);
-        return parse(resp);
     }
 
+    // ------------------------------------------------------------------ 流式
+
     /**
-     * 流式调用：请求体加 "stream": true，响应变成 SSE，每行 "data: {...}"，最后一行 "data: [DONE]"。
-     * 每个 chunk 的 choices[0].delta 里是增量：content / reasoning_content 是文字片段，直接推出去；
-     * tool_calls 也是分片到达的——第一片带 id 和 name，后面每片带一小段 arguments，按 index 拼接。
+     * 流式调用：请求体加 "stream": true，响应变成 SSE（每条 "data: {...}"，最后 "data: [DONE]"）。
+     *
+     * OkHttp 的 EventSource 是异步的：请求在 OkHttp 自己的线程里跑，数据通过 EventSourceListener 回调进来。
+     * 但 Agent 主循环需要拿到完整结果（tool_calls 要等参数拼齐才能执行），
+     * 所以这里用一个 CompletableFuture 把"异步回调"变回"同步返回"：
+     * <pre>
+     *   onEvent   → 交给 StreamAccumulator 拼接，同时把文字片段回调给 listener（前端的打字机效果就来自这里）
+     *   [DONE]/onClosed → future.complete(完整结果)
+     *   onFailure → future.completeExceptionally(异常)
+     *   当前线程  → future.get() 等结果
+     * </pre>
      */
     @Override
     public LlmResponse chat(List<ObjectNode> messages, ArrayNode tools, LlmStreamListener listener) {
@@ -92,127 +110,94 @@ public class OpenAiCompatibleClient implements LlmClient {
         body.putObject("stream_options").put("include_usage", true);   // 让最后一个 chunk 带上 token 用量
         log.debug("LLM stream request: {}", body);
 
-        HttpHeaders headers = headers();
-        headers.setAccept(Arrays.asList(MediaType.TEXT_EVENT_STREAM, MediaType.APPLICATION_JSON));
-        byte[] payload;
-        try {
-            payload = mapper.writeValueAsBytes(body);
-        } catch (IOException e) {
-            throw new LlmException("序列化请求失败：" + e.getMessage(), e);
-        }
-        try {
-            return http.execute(url(), HttpMethod.POST,
-                    req -> {
-                        req.getHeaders().putAll(headers);
-                        req.getBody().write(payload);
-                    },
-                    resp -> {
-                        MediaType type = resp.getHeaders().getContentType();
-                        if (type != null && MediaType.APPLICATION_JSON.isCompatibleWith(type)) {
-                            // 有的接口会忽略 stream 参数，直接返回完整 JSON
-                            return parse(mapper.readTree(resp.getBody()));
-                        }
-                        return readStream(resp.getBody(), listener);
-                    });
-        } catch (HttpStatusCodeException e) {
-            throw new LlmException("LLM 接口返回 " + e.getRawStatusCode() + "：" + e.getResponseBodyAsString(), e);
-        } catch (LlmException e) {
-            throw e;
-        } catch (Exception e) {
-            throw new LlmException("调用 LLM 失败：" + e.getMessage(), e);
-        }
-    }
+        Request request = buildRequest(body).newBuilder()
+                .header("Accept", "text/event-stream")   // 显式声明要 SSE
+                .build();
 
-    LlmResponse readStream(InputStream in, LlmStreamListener listener) throws IOException {
-        StringBuilder content = new StringBuilder();
-        StringBuilder reasoning = new StringBuilder();
-        Map<Integer, ToolCallBuilder> calls = new TreeMap<>();
-        String finishReason = "";
-        int promptTokens = 0;
-        int completionTokens = 0;
-        int lastIndex = 0;
+        StreamAccumulator acc = new StreamAccumulator(mapper, listener);
+        CompletableFuture<LlmResponse> future = new CompletableFuture<>();
 
-        BufferedReader reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
-        String line;
-        while ((line = reader.readLine()) != null) {
-            if (!line.startsWith("data:")) {
-                continue;   // 空行、": keep-alive" 注释行等
+        EventSourceListener sseListener = new EventSourceListener() {
+            @Override
+            public void onOpen(EventSource es, Response response) {
+                log.debug("LLM stream opened: HTTP {}", response.code());
             }
-            String data = line.substring(5).trim();
-            if (data.isEmpty()) {
-                continue;
-            }
-            if ("[DONE]".equals(data)) {
-                break;
-            }
-            JsonNode chunk = mapper.readTree(data);
-            if (chunk.has("error")) {
-                throw new LlmException("LLM 流式返回错误：" + chunk.get("error"));
-            }
-            JsonNode usage = chunk.path("usage");
-            if (usage.isObject()) {
-                promptTokens = usage.path("prompt_tokens").asInt(promptTokens);
-                completionTokens = usage.path("completion_tokens").asInt(completionTokens);
-            }
-            JsonNode choices = chunk.path("choices");
-            if (!choices.isArray() || choices.size() == 0) {
-                continue;   // 只带 usage 的最后一个 chunk
-            }
-            JsonNode choice = choices.get(0);
-            JsonNode delta = choice.path("delta");
 
-            String r = textOrNull(delta.get("reasoning_content"));
-            if (r != null && !r.isEmpty()) {
-                reasoning.append(r);
-                listener.onReasoningDelta(r);
-            }
-            String c = textOrNull(delta.get("content"));
-            if (c != null && !c.isEmpty()) {
-                content.append(c);
-                listener.onContentDelta(c);
-            }
-            for (JsonNode tc : delta.path("tool_calls")) {
-                String id = tc.path("id").asText("");
-                int index;
-                if (tc.has("index")) {
-                    index = tc.path("index").asInt();
-                } else if (!id.isEmpty() && calls.containsKey(lastIndex) && !id.equals(calls.get(lastIndex).id)) {
-                    index = calls.size();   // 少数接口不带 index：出现新的 id 就当作下一个调用
-                } else {
-                    index = lastIndex;
+            /** 每条 SSE 事件回调一次；data 已经去掉了 "data:" 前缀 */
+            @Override
+            public void onEvent(EventSource es, String id, String type, String data) {
+                if (future.isDone()) {
+                    return;
                 }
-                lastIndex = index;
-                ToolCallBuilder b = calls.computeIfAbsent(index, k -> new ToolCallBuilder());
-                if (!id.isEmpty()) b.id = id;
-                JsonNode fn = tc.path("function");
-                String name = textOrNull(fn.get("name"));
-                if (name != null && !name.isEmpty()) b.name = name;
-                String args = textOrNull(fn.get("arguments"));
-                if (args != null) b.arguments.append(args);
+                try {
+                    if (acc.accept(data)) {          // 收到 [DONE]
+                        future.complete(acc.finish());
+                        es.cancel();                 // 主动断开，不等服务端关连接
+                    }
+                } catch (Exception e) {
+                    future.completeExceptionally(e);
+                    es.cancel();
+                }
             }
-            String fr = textOrNull(choice.get("finish_reason"));
-            if (fr != null && !fr.isEmpty()) {
-                finishReason = fr;
-            }
-        }
 
-        List<ToolCall> toolCalls = new ArrayList<>();
-        for (ToolCallBuilder b : calls.values()) {
-            String args = b.arguments.length() == 0 ? "{}" : b.arguments.toString();
-            toolCalls.add(new ToolCall(b.id, b.name, args));
+            /** 服务端正常关闭了连接（有的接口不发 [DONE]，直接断开） */
+            @Override
+            public void onClosed(EventSource es) {
+                log.debug("LLM stream closed");
+                future.complete(acc.finish());       // 已经 complete 过的话这句是空操作
+            }
+
+            /** 连不上 / HTTP 非 2xx / 返回的不是 SSE / 中途断网，都走这里 */
+            @Override
+            public void onFailure(EventSource es, Throwable t, Response response) {
+                if (future.isDone()) {
+                    return;                          // 收到 [DONE] 后我们自己 cancel 引起的，忽略
+                }
+                // 有的接口会忽略 stream 参数，直接返回完整 JSON（200 + application/json）。
+                // OkHttp 发现 content-type 不是 text/event-stream 就会走到这里，当成非流式结果解析即可
+                if (response != null && response.isSuccessful() && isJson(response)) {
+                    try {
+                        future.complete(LlmResponses.parse(mapper, mapper.readTree(bodyString(response))));
+                    } catch (Exception e) {
+                        future.completeExceptionally(e);
+                    }
+                    return;
+                }
+                future.completeExceptionally(toLlmException(t, response));
+            }
+        };
+
+        EventSource eventSource = EventSources.createFactory(http).newEventSource(request, sseListener);
+        try {
+            return future.get();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new LlmException("流式调用被中断", e);
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof LlmException) {
+                throw (LlmException) cause;
+            }
+            throw new LlmException("调用 LLM 失败：" + cause.getMessage(), cause);
+        } finally {
+            eventSource.cancel();                    // 无论成功失败都确保连接被释放
         }
-        LlmResponse result = build(content.length() == 0 ? null : content.toString(),
-                reasoning.length() == 0 ? null : reasoning.toString(),
-                toolCalls, finishReason, promptTokens, completionTokens);
-        log.debug("LLM stream response: {}", result.getAssistantMessage());
-        return result;
     }
 
-    private static class ToolCallBuilder {
-        String id = "";
-        String name = "";
-        final StringBuilder arguments = new StringBuilder();
+    /** 把 onFailure 的几种情况翻译成可读的错误 */
+    private static LlmException toLlmException(Throwable t, Response response) {
+        // 情况 A：服务端有响应，但 HTTP 状态码不是 2xx（401 Key 不对、429 限流、500 服务异常……）
+        if (response != null && !response.isSuccessful()) {
+            return new LlmException("LLM 接口返回 " + response.code() + "：" + bodyString(response));
+        }
+        // 情况 B：网络层异常（连接被拒、超时、连接重置、返回的 content-type 不对……）
+        if (t != null) {
+            return new LlmException("调用 LLM 失败：" + t.getMessage(), t);
+        }
+        return new LlmException("LLM 流式请求异常中断");
     }
+
+    // ------------------------------------------------------------------ 工具方法
 
     private ObjectNode buildBody(List<ObjectNode> messages, ArrayNode tools) {
         if (cfg.getApiKey() == null || cfg.getApiKey().trim().isEmpty()) {
@@ -230,63 +215,38 @@ public class OpenAiCompatibleClient implements LlmClient {
         return body;
     }
 
-    private HttpHeaders headers() {
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.APPLICATION_JSON);
-        headers.setBearerAuth(cfg.getApiKey());
-        return headers;
+    private Request buildRequest(ObjectNode body) {
+        String json;
+        try {
+            json = mapper.writeValueAsString(body);
+        } catch (IOException e) {
+            throw new LlmException("序列化请求失败：" + e.getMessage(), e);
+        }
+        return new Request.Builder()
+                .url(url())
+                .header("Authorization", "Bearer " + cfg.getApiKey())
+                .post(RequestBody.create(json, JSON))
+                .build();
+    }
+
+    private static boolean isJson(Response response) {
+        ResponseBody b = response.body();
+        MediaType type = b == null ? null : b.contentType();
+        return type != null && "json".equalsIgnoreCase(type.subtype());
+    }
+
+    /** 响应体只能读一次 */
+    private static String bodyString(Response response) {
+        try {
+            ResponseBody b = response.body();
+            return b == null ? "" : b.string();
+        } catch (IOException e) {
+            return "（读取响应体失败：" + e.getMessage() + "）";
+        }
     }
 
     private String url() {
-        return trimEnd(cfg.getBaseUrl()) + cfg.getChatPath();
-    }
-
-    private LlmResponse parse(JsonNode resp) {
-        if (resp == null || !resp.path("choices").isArray() || resp.path("choices").size() == 0) {
-            throw new LlmException("LLM 返回格式不对：" + resp);
-        }
-        JsonNode choice = resp.path("choices").get(0);
-        JsonNode message = choice.path("message");
-
-        List<ToolCall> calls = new ArrayList<>();
-        for (JsonNode tc : message.path("tool_calls")) {
-            JsonNode fn = tc.path("function");
-            calls.add(new ToolCall(tc.path("id").asText(), fn.path("name").asText(), fn.path("arguments").asText("{}")));
-        }
-        JsonNode usage = resp.path("usage");
-        return build(textOrNull(message.get("content")), textOrNull(message.get("reasoning_content")), calls,
-                choice.path("finish_reason").asText(""),
-                usage.path("prompt_tokens").asInt(0), usage.path("completion_tokens").asInt(0));
-    }
-
-    private LlmResponse build(String content, String reasoning, List<ToolCall> calls, String finishReason,
-                              int promptTokens, int completionTokens) {
-        // 追加回历史的 assistant 消息：只保留协议需要的字段。
-        // reasoning_content 不回传（DeepSeek 文档要求多轮对话时去掉它）。
-        ObjectNode assistant = mapper.createObjectNode();
-        assistant.put("role", "assistant");
-        if (content != null) {
-            assistant.put("content", content);
-        } else {
-            assistant.putNull("content");
-        }
-        if (!calls.isEmpty()) {
-            ArrayNode arr = assistant.putArray("tool_calls");
-            for (ToolCall c : calls) {
-                ObjectNode n = arr.addObject();
-                n.put("id", c.getId());
-                n.put("type", "function");
-                n.putObject("function").put("name", c.getName()).put("arguments", c.getArguments());
-            }
-        }
-        return new LlmResponse(assistant, content, reasoning, calls, finishReason, promptTokens, completionTokens);
-    }
-
-    private static String textOrNull(JsonNode n) {
-        return (n == null || n.isNull()) ? null : n.asText();
-    }
-
-    private static String trimEnd(String s) {
-        return s.endsWith("/") ? s.substring(0, s.length() - 1) : s;
+        String base = cfg.getBaseUrl();
+        return (base.endsWith("/") ? base.substring(0, base.length() - 1) : base) + cfg.getChatPath();
     }
 }
