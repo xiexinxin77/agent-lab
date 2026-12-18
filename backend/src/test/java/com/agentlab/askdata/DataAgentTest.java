@@ -4,6 +4,7 @@ import com.agentlab.askdata.agent.AgentEvent;
 import com.agentlab.askdata.agent.DataAgent;
 import com.agentlab.askdata.llm.LlmClient;
 import com.agentlab.askdata.llm.LlmResponse;
+import com.agentlab.askdata.llm.LlmStreamListener;
 import com.agentlab.askdata.llm.Messages;
 import com.agentlab.askdata.llm.ToolCall;
 import com.agentlab.askdata.memory.ConversationStore;
@@ -57,7 +58,7 @@ class DataAgentTest {
     @Test
     void toolLoopRunsSqlAndAnswers() throws Exception {
         String sql = "SELECT COUNT(*) AS cnt, SUM(amount) AS gmv FROM orders WHERE status = 'PAID'";
-        when(llm.chat(anyList(), any())).thenReturn(
+        when(llm.chat(anyList(), any(), any())).thenReturn(
                 toolCallResponse("call_1", "describe_table", "{\"tables\":[\"orders\"]}"),
                 toolCallResponse("call_2", "run_sql", mapper.writeValueAsString(Collections.singletonMap("sql", sql))),
                 answer("已支付订单的 GMV 为 xxx 元。"));
@@ -83,7 +84,7 @@ class DataAgentTest {
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<ObjectNode>> captor = ArgumentCaptor.forClass(List.class);
-        verify(llm, atLeastOnce()).chat(captor.capture(), any());
+        verify(llm, atLeastOnce()).chat(captor.capture(), any(), any());
         List<ObjectNode> lastRequest = captor.getValue();
         assertTrue(lastRequest.get(1).path("content").asText().contains("<相关记忆>"));
         // system, user, assistant(tool_calls), tool, assistant(tool_calls), tool
@@ -97,7 +98,7 @@ class DataAgentTest {
 
     @Test
     void sqlErrorsGoBackToTheModel() {
-        when(llm.chat(anyList(), any())).thenReturn(
+        when(llm.chat(anyList(), any(), any())).thenReturn(
                 toolCallResponse("c1", "run_sql", "{\"sql\":\"SELECT no_such_col FROM orders\"}"),
                 toolCallResponse("c2", "run_sql", "{\"sql\":\"DELETE FROM orders\"}"),
                 answer("抱歉"));
@@ -118,7 +119,7 @@ class DataAgentTest {
 
     @Test
     void saveMemoryToolPersistsAndIsRecalled() {
-        when(llm.chat(anyList(), any())).thenReturn(
+        when(llm.chat(anyList(), any(), any())).thenReturn(
                 toolCallResponse("m1", "save_memory",
                         "{\"category\":\"glossary\",\"content\":\"复购客户指 30 天内下单 2 次及以上的客户\",\"keywords\":\"复购,复购率\"}"),
                 answer("好的，记住了"));
@@ -129,6 +130,33 @@ class DataAgentTest {
                 .findFirst().get();
         assertEquals(false, saved.getData().get("error"), String.valueOf(saved.getData()));
         assertTrue(memory.search("上个月复购率多少", 3).get(0).getContent().contains("复购"));
+    }
+
+    @Test
+    void streamedDeltasAreForwardedAsEvents() {
+        when(llm.chat(anyList(), any(), any())).thenAnswer(inv -> {
+            LlmStreamListener l = inv.getArgument(2);
+            l.onReasoningDelta("先想");
+            l.onReasoningDelta("一想");
+            l.onContentDelta("你好");
+            l.onContentDelta("！");
+            return answer("你好！");
+        });
+        List<AgentEvent> events = new ArrayList<>();
+        agent.chat("s4", "hi", events::add);
+
+        StringBuilder content = new StringBuilder();
+        StringBuilder reasoning = new StringBuilder();
+        for (AgentEvent e : events) {
+            if ("content_delta".equals(e.getType())) content.append(e.getData().get("delta"));
+            if ("reasoning_delta".equals(e.getType())) reasoning.append(e.getData().get("delta"));
+        }
+        assertEquals("你好！", content.toString());
+        assertEquals("先想一想", reasoning.toString());
+        AgentEvent first = events.stream().filter(e -> "content_delta".equals(e.getType())).findFirst().get();
+        assertEquals(1, first.getData().get("step"));
+        // 流式片段之后仍然有完整的 answer 事件
+        assertEquals("answer", events.get(events.size() - 2).getType());
     }
 
     private LlmResponse toolCallResponse(String id, String name, String args) {

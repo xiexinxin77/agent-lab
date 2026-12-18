@@ -44,6 +44,8 @@ mvn spring-boot:run
 | 智谱 | `https://open.bigmodel.cn/api/paas/v4` | `glm-4-plus` | 另设 `LLM_CHAT_PATH=/chat/completions` |
 | Ollama 本地 | `http://localhost:11434` | `qwen2.5:14b` | Key 随便填；需选支持 tools 的模型 |
 
+回答默认逐字流式输出；如果某个接口不支持 `stream`，设 `LLM_STREAM=false` 改回一次性返回。
+
 **2. 启动前端**
 
 ```bash

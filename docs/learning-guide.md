@@ -84,6 +84,7 @@ for step in 1..maxSteps:
   测试 `DataAgentTest.sqlErrorsGoBackToTheModel` 演示了这一点。
 - **步数上限**：防止模型陷入死循环（反复查同一张表）烧钱。
 - **事件流**：每一步都通过 `AgentListener` 推给前端（SSE），用户能看到 Agent 在干什么，这对信任感很重要。
+  调用模型时也是流式的（`"stream": true`），思考过程和回答以 `reasoning_delta` / `content_delta` 逐字推送。
 - **主循环不认识任何具体工具**：新增工具只要写一个 `@Component implements AgentTool`。
 
 ## 4. 记忆
@@ -171,8 +172,9 @@ for step in 1..maxSteps:
 2. **加工具**：写一个 `get_distinct_values(table, column)` 工具，返回某字段的去重取值（最多 50 个），
    帮模型知道 `status` 有哪些枚举值。只需新增一个类。
 3. **换模型对比**：同一个问题分别用 deepseek-chat、qwen-plus、本地 Ollama 小模型跑，对比工具调用的步数和正确率。
-4. **流式输出**：现在是“每一步”推送，改成逐字推送最终答案（请求加 `"stream": true`，解析 SSE 的 `delta`，
-   注意 tool_calls 也是分片到达的，需要拼接）。
+4. **读懂流式输出**：项目已经逐字推送（`OpenAiCompatibleClient#readStream`）。设 `LLM_STREAM=false` 对比体验；
+   再打开开发者工具看 `/api/chat`：`content_delta` 片段流完后，为什么还要发一个完整的 `text` 或 `answer`？
+   （提示：流的过程中还不知道这段话是最终回答，还是调用工具前说的话；tool_calls 也是分片到达、按 index 拼接的。）
 5. **图表下钻**：点击柱状图的某一根柱子（如“华东”），自动发一条追问“华东各省份的 GMV”。
    提示：ECharts 的 `instance.on('click', ...)` 拿到类目名，调用 `send()`。再想想：怎么把“当前在看哪张图”告诉模型？
 6. **向量记忆**：调用厂商的 embedding 接口，把记忆向量化，改写 `LongTermMemory.search` 为余弦相似度。
