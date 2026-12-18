@@ -1,6 +1,6 @@
 # 会话持久化方案：把短期记忆存进数据库
 
-> 状态：方案，尚未实现。
+> 状态：方案，尚未实现。数据访问层给出 MyBatis（XML 映射文件）写法，见第 13 节，代码已在临时工程中跑通测试。
 > 相关代码：`memory/ConversationStore.java`、`memory/Session.java`、`memory/Turn.java`、
 > `agent/DataAgent.java`、`agent/ContextCompactor.java`、`web/ChatController.java`、`frontend/src/App.vue`
 
@@ -143,7 +143,7 @@ web/ChatController          接收请求，SSE 推事件（基本不改）
 agent/DataAgent             占用会话 → 读上下文 → 压缩 → ReAct 循环 → 写回（改动集中在入口和 finish）
    │
 memory/ConversationRepository   接口：会话的读写
-   ├── JdbcConversationRepository     默认：存应用库（新增）
+   ├── MybatisConversationRepository  默认：存应用库，MyBatis + XML 映射文件（新增，见第 13 节）
    └── InMemoryConversationRepository 可选：单测和“不想落库”的演示用（由现在的 ConversationStore 改来，加上数量上限和过期）
 ```
 
@@ -199,7 +199,7 @@ public interface ConversationRepository {
 }
 ```
 
-### 5.4 关键 SQL（JdbcConversationRepository）
+### 5.4 关键 SQL
 
 ```sql
 -- tryAcquire：先确保会话存在（并发下两个请求可能同时插入同一个 id，失败的那个吞掉主键冲突即可）
@@ -333,7 +333,8 @@ public PlatformTransactionManager appTransactionManager(DataSource appDataSource
 | `db/app-schema.sql` | 新增两张表 | 30 |
 | `application.yml`、`AskDataProperties` | `askdata.conversation.store`、`retention-days`；应用库改成文件库或 MySQL（见第 10 节） | 20 |
 | `memory/ConversationRepository.java` | 新增接口 | 30 |
-| `memory/JdbcConversationRepository.java` | 新增实现 | 180 |
+| `memory/persist/` 下的实体、Mapper 接口、仓储实现 | 新增，MyBatis 写法见第 13 节 | 250 |
+| `resources/mapper/*.xml`、`mybatis-config.xml`、`pom.xml` | 新增 MyBatis 依赖、配置和 SQL 映射文件 | 120 |
 | `memory/InMemoryConversationRepository.java` | 由 `ConversationStore` 改来，加上限和过期 | 60 |
 | `memory/SessionContext.java`、`Turn.java` | `Session` 改为请求内快照；`Turn` 加字段 | 40 |
 | `agent/DataAgent.java` | 入口改为租约 + load + appendTurn；收集回放事件 | 40 |
@@ -344,7 +345,7 @@ public PlatformTransactionManager appTransactionManager(DataSource appDataSource
 | 前端 `App.vue`、`api.js` | localStorage、历史回放、会话列表 | 120 |
 | 测试 | 见第 11 节 | 200 |
 
-后端约 500 行，前端约 120 行，测试约 200 行。
+后端约 700 行（其中 MyBatis 的 XML 和实体类占一半，大多是样板代码），前端约 120 行，测试约 200 行。
 
 ## 9. 备选方案对比
 
@@ -406,3 +407,413 @@ askdata:
 - **`reasoning_content` 不要存进 `messages_json`。** 现在也不会发回给模型，只在 `events_json` 里保留供回看。
 - **前缀缓存不受影响。** 读回来的历史消息和原来内存里的逐字节一致（同一个 `ObjectMapper`、字段顺序不变），模型厂商的前缀缓存照样能命中。
 - **新旧数据兼容。** 第一版就存 JSON 数组，以后 `Turn` 增加字段时，反序列化要忽略未知字段（`FAIL_ON_UNKNOWN_PROPERTIES = false`），旧数据才能读。
+
+## 13. 用 MyBatis 实现（XML 映射文件）
+
+前面的 SQL 用 MyBatis 写，就是把 SQL 放进 XML 映射文件，Java 里只留一个接口。下面的代码已经放进本项目的一份临时副本里跑过：
+4 个集成测试，覆盖抢占/释放租约、压缩后只读未压缩轮次、事务回滚、动态 SQL、过期清理，全部通过；原有 23 个测试也不受影响。
+
+### 13.1 依赖
+
+```xml
+<dependency>
+    <groupId>org.mybatis.spring.boot</groupId>
+    <artifactId>mybatis-spring-boot-starter</artifactId>
+    <version>2.3.2</version>
+</dependency>
+```
+
+版本要对上：Spring Boot 2.7 + Java 8 用 **2.3.x**（会带进 mybatis 3.5.14、mybatis-spring 2.1.2）。
+3.x 要求 Spring Boot 3 和 Java 17，这个项目用不了。
+
+现有的 `JdbcTemplate`（长期记忆、业务库查询）不用改，两者可以共存。
+
+### 13.2 配置
+
+两种写法任选其一，**不能混用**：配置了 `config-location` 就不能再写 `mybatis.configuration.*`，启动会直接报错。
+
+**方式一：独立的 `mybatis-config.xml`（推荐，所有 MyBatis 设置集中在一个文件）**
+
+`application.yml`：
+
+```yaml
+mybatis:
+  config-location: classpath:mybatis-config.xml
+  mapper-locations: classpath:mapper/*.xml
+```
+
+`src/main/resources/mybatis-config.xml`：
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE configuration PUBLIC "-//mybatis.org//DTD Config 3.0//EN" "http://mybatis.org/dtd/mybatis-3-config.dtd">
+<configuration>
+    <settings>
+        <!-- 列名 compacted_seq 自动映射到字段 compactedSeq -->
+        <setting name="mapUnderscoreToCamelCase" value="true"/>
+        <!-- 每条 SQL 最多执行 10 秒 -->
+        <setting name="defaultStatementTimeout" value="10"/>
+        <!-- 开发时打开，可以在控制台看到执行的 SQL 和参数 -->
+        <!-- <setting name="logImpl" value="STDOUT_LOGGING"/> -->
+    </settings>
+    <typeAliases>
+        <!-- XML 里可以直接写 ChatSessionRow，不用写全限定名 -->
+        <package name="com.agentlab.askdata.memory.persist"/>
+    </typeAliases>
+</configuration>
+```
+
+**方式二：全部写在 `application.yml`**
+
+```yaml
+mybatis:
+  mapper-locations: classpath:mapper/*.xml
+  type-aliases-package: com.agentlab.askdata.memory.persist
+  configuration:
+    map-underscore-to-camel-case: true
+    default-statement-timeout: 10
+```
+
+**两个数据源怎么办：** 不用额外配置。MyBatis 的自动配置会用 `@Primary` 的那个数据源，也就是应用库，正好是会话表所在的库。
+业务库仍然只通过 `bizJdbcTemplate` 只读访问，MyBatis 碰不到它。
+
+### 13.3 文件结构
+
+```
+backend/src/main/java/com/agentlab/askdata/memory/persist/
+├── ChatSessionRow.java                 chat_session 的一行
+├── ChatTurnRow.java                    chat_turn 的一行
+├── ChatSessionMapper.java              Mapper 接口（只有方法签名）
+├── ChatTurnMapper.java
+└── MybatisConversationRepository.java  仓储：组合两个 Mapper，管事务、JSON 转换
+backend/src/main/resources/
+├── mybatis-config.xml
+└── mapper/
+    ├── ChatSessionMapper.xml           SQL 写在这里
+    └── ChatTurnMapper.xml
+```
+
+### 13.4 实体类
+
+字段名是列名的驼峰形式，靠 `mapUnderscoreToCamelCase` 自动映射，不用写 `resultMap`。
+三个 JSON 列在实体里就是 `String`，由仓储层用 `ObjectMapper` 转换，Mapper 只负责存取字符串，最简单也最不容易出错。
+
+```java
+/** chat_session 表的一行。字段名是列名的驼峰形式，靠 map-underscore-to-camel-case 自动映射 */
+public class ChatSessionRow {
+    private String id;
+    private String userId;
+    private String title;
+    private String summary;
+    private int compactedSeq;
+    private int turnCount;
+    private Timestamp runningUntil;
+    private int version;
+    private Timestamp createdAt;
+    private Timestamp updatedAt;
+
+    // getter / setter 省略（IDE 生成即可）
+}
+```
+
+```java
+/** chat_turn 表的一行。三个 *Json 字段在仓储层用 ObjectMapper 转换，Mapper 只管存取字符串 */
+public class ChatTurnRow {
+    private String sessionId;
+    private int seq;
+    private String question;
+    private String answer;
+    private String messagesJson;
+    private String sqlsJson;
+    private String eventsJson;
+    private int promptTokens;
+    private int completionTokens;
+    private Timestamp createdAt;
+
+    // getter / setter 省略（IDE 生成即可）
+}
+```
+
+### 13.5 Mapper 接口
+
+```java
+/** SQL 写在 resources/mapper/ChatSessionMapper.xml，namespace 必须是这个接口的全限定名 */
+@Mapper
+public interface ChatSessionMapper {
+
+    ChatSessionRow findById(@Param("id") String id);
+
+    int insert(@Param("id") String id, @Param("userId") String userId, @Param("title") String title);
+
+    /** 抢运行租约：返回 1 = 抢到，0 = 别的请求正在处理 */
+    int tryAcquire(@Param("id") String id, @Param("now") Timestamp now, @Param("until") Timestamp until);
+
+    int release(@Param("id") String id);
+
+    int updateSummary(@Param("id") String id, @Param("summary") String summary,
+                      @Param("compactedSeq") int compactedSeq);
+
+    /** 一轮写完后：轮数 +1，并释放租约 */
+    int finishTurn(@Param("id") String id);
+
+    List<ChatSessionRow> listRecent(@Param("userId") String userId, @Param("limit") int limit);
+
+    int deleteById(@Param("id") String id);
+
+    int deleteOlderThan(@Param("before") Timestamp before);
+}
+```
+
+```java
+@Mapper
+public interface ChatTurnMapper {
+
+    int insert(ChatTurnRow row);
+
+    /** seq > afterSeq 的轮次（发给模型的“未压缩部分”）；afterSeq 传 0 就是全部 */
+    List<ChatTurnRow> listAfter(@Param("sessionId") String sessionId, @Param("afterSeq") int afterSeq);
+
+    int deleteBySession(@Param("sessionId") String sessionId);
+
+    int deleteBySessionsOlderThan(@Param("before") Timestamp before);
+}
+```
+
+### 13.6 XML 映射文件
+
+`src/main/resources/mapper/ChatSessionMapper.xml`：
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.agentlab.askdata.memory.persist.ChatSessionMapper">
+
+    <sql id="columns">
+        id, user_id, title, summary, compacted_seq, turn_count, running_until, version, created_at, updated_at
+    </sql>
+
+    <select id="findById" resultType="ChatSessionRow">
+        SELECT <include refid="columns"/> FROM chat_session WHERE id = #{id}
+    </select>
+
+    <insert id="insert">
+        INSERT INTO chat_session (id, user_id, title) VALUES (#{id}, #{userId}, #{title})
+    </insert>
+
+    <!-- 时间由 Java 传入而不是用数据库函数：各数据库的“当前时间 + N 分钟”写法不同，这样换库不用改 SQL -->
+    <update id="tryAcquire">
+        UPDATE chat_session
+           SET running_until = #{until}, version = version + 1, updated_at = #{now}
+         WHERE id = #{id}
+           AND (running_until IS NULL OR running_until &lt; #{now})
+    </update>
+
+    <update id="release">
+        UPDATE chat_session SET running_until = NULL WHERE id = #{id}
+    </update>
+
+    <update id="updateSummary">
+        UPDATE chat_session
+           SET summary = #{summary}, compacted_seq = #{compactedSeq}, version = version + 1
+         WHERE id = #{id}
+    </update>
+
+    <update id="finishTurn">
+        UPDATE chat_session
+           SET turn_count = turn_count + 1, running_until = NULL,
+               version = version + 1, updated_at = CURRENT_TIMESTAMP
+         WHERE id = #{id}
+    </update>
+
+    <!-- 动态 SQL：传了 userId 才按用户过滤 -->
+    <select id="listRecent" resultType="ChatSessionRow">
+        SELECT <include refid="columns"/>
+          FROM chat_session
+        <where>
+            <if test="userId != null">user_id = #{userId}</if>
+        </where>
+         ORDER BY updated_at DESC
+         LIMIT #{limit}
+    </select>
+
+    <delete id="deleteById">
+        DELETE FROM chat_session WHERE id = #{id}
+    </delete>
+
+    <delete id="deleteOlderThan">
+        DELETE FROM chat_session WHERE updated_at &lt; #{before}
+    </delete>
+</mapper>
+```
+
+`src/main/resources/mapper/ChatTurnMapper.xml`：
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.agentlab.askdata.memory.persist.ChatTurnMapper">
+
+    <insert id="insert" parameterType="ChatTurnRow">
+        INSERT INTO chat_turn (session_id, seq, question, answer, messages_json, sqls_json, events_json,
+                               prompt_tokens, completion_tokens)
+        VALUES (#{sessionId}, #{seq}, #{question}, #{answer}, #{messagesJson}, #{sqlsJson}, #{eventsJson},
+                #{promptTokens}, #{completionTokens})
+    </insert>
+
+    <select id="listAfter" resultType="ChatTurnRow">
+        SELECT session_id, seq, question, answer, messages_json, sqls_json, events_json,
+               prompt_tokens, completion_tokens, created_at
+          FROM chat_turn
+         WHERE session_id = #{sessionId} AND seq &gt; #{afterSeq}
+         ORDER BY seq
+    </select>
+
+    <delete id="deleteBySession">
+        DELETE FROM chat_turn WHERE session_id = #{sessionId}
+    </delete>
+
+    <!-- 先删轮次再删会话（见 ChatSessionMapper.deleteOlderThan），两步放在同一个事务里 -->
+    <delete id="deleteBySessionsOlderThan">
+        DELETE FROM chat_turn
+         WHERE session_id IN (SELECT id FROM chat_session WHERE updated_at &lt; #{before})
+    </delete>
+</mapper>
+```
+
+### 13.7 仓储实现
+
+事务加在仓储上，Mapper 本身不加。`DataAgent` 只依赖第 5.3 节的接口，不直接用 Mapper。
+下面只保留和数据库打交道的部分；JSON 与 `Turn` 对象之间的转换写在同一个类里，用注入的 `ObjectMapper` 完成。
+
+```java
+/** 方案里 ConversationRepository 的 MyBatis 实现（这里只保留和数据库打交道的部分） */
+@Repository
+public class MybatisConversationRepository {
+
+    private final ChatSessionMapper sessions;
+    private final ChatTurnMapper turns;
+
+    public MybatisConversationRepository(ChatSessionMapper sessions, ChatTurnMapper turns) {
+        this.sessions = sessions;
+        this.turns = turns;
+    }
+
+    public boolean tryAcquire(String sessionId, String firstQuestion, Duration lease) {
+        if (sessions.findById(sessionId) == null) {
+            try {
+                sessions.insert(sessionId, null, title(firstQuestion));
+            } catch (DuplicateKeyException ignored) {
+                // 另一个请求刚好同时建了这个会话，没关系，继续抢租约
+            }
+        }
+        long now = System.currentTimeMillis();
+        return sessions.tryAcquire(sessionId, new Timestamp(now), new Timestamp(now + lease.toMillis())) == 1;
+    }
+
+    public void release(String sessionId) {
+        sessions.release(sessionId);
+    }
+
+    public ChatSessionRow session(String sessionId) {
+        return sessions.findById(sessionId);
+    }
+
+    /** 发给模型的部分：已压缩之后的轮次 */
+    public List<ChatTurnRow> activeTurns(ChatSessionRow s) {
+        return turns.listAfter(s.getId(), s.getCompactedSeq());
+    }
+
+    public List<ChatTurnRow> history(String sessionId) {
+        return turns.listAfter(sessionId, 0);
+    }
+
+    public void compact(String sessionId, String summary, int compactedSeq) {
+        sessions.updateSummary(sessionId, summary, compactedSeq);
+    }
+
+    @Transactional
+    public void appendTurn(ChatTurnRow row) {
+        turns.insert(row);
+        sessions.finishTurn(row.getSessionId());
+    }
+
+    @Transactional
+    public void delete(String sessionId) {
+        turns.deleteBySession(sessionId);
+        sessions.deleteById(sessionId);
+    }
+
+    @Transactional
+    public int purgeOlderThan(Duration age) {
+        Timestamp before = new Timestamp(System.currentTimeMillis() - age.toMillis());
+        turns.deleteBySessionsOlderThan(before);
+        return sessions.deleteOlderThan(before);
+    }
+
+    private static String title(String q) {
+        if (q == null) return "";
+        return q.length() > 30 ? q.substring(0, 30) : q;
+    }
+}
+```
+
+### 13.8 要点和常见坑
+
+| 要点 | 说明 |
+|---|---|
+| `namespace` 要写接口的全限定名，`id` 要和方法名一致 | 对不上时，启动不报错，调用时才报 `Invalid bound statement (not found)` |
+| 多个参数要加 `@Param` | 否则 XML 里只能用 `param1`、`param2` 引用。单个对象参数（如 `insert(ChatTurnRow)`）直接用字段名 |
+| 一律用 `#{}`，不要用 `${}` | `#{}` 是预编译参数；`${}` 是字符串拼接，会有 SQL 注入 |
+| XML 里的 `<` 要写成 `&lt;` | 或者用 `<![CDATA[ ... ]]>` 包起来；`>` 可以直接写，为了对称也可以写成 `&gt;` |
+| 时间由 Java 传入 | 各数据库“当前时间 + N 分钟”的写法都不一样，传参数就不用为每种库各写一份 SQL |
+| `LIMIT` 不通用 | `listRecent` 里的 `LIMIT` 在 H2、MySQL、PostgreSQL 上能用；SQL Server 要用 `TOP`，Oracle 用 `FETCH FIRST`。应用库用这几种以外的数据库时，用 MyBatis 的 `databaseId` 为不同数据库各写一份 |
+| 重复插入用 `DuplicateKeyException` 判断 | Spring 会把各数据库的主键冲突统一翻译成这个异常，不用去认每家的错误码 |
+| `@Mapper` 和 `@MapperScan` | 接口上加 `@Mapper` 会被自动扫描；也可以在启动类上加 `@MapperScan("com.agentlab.askdata.memory.persist")`，接口上就不用每个都加 |
+| 事务 | Mapper 自动加入 Spring 的 `@Transactional`。测试中已验证：同一事务里先插入、后抛异常，插入会被回滚 |
+| 看执行了什么 SQL | 打开 `mybatis-config.xml` 里的 `STDOUT_LOGGING`；或者在 `application.yml` 里设置 `logging.level.com.agentlab.askdata.memory.persist: debug` |
+
+### 13.9 测试
+
+用 `@SpringBootTest` 加内存 H2 直接测 Mapper 和仓储，不需要 Mock 数据库。下面是测试用例的核心部分：
+
+```java
+@SpringBootTest
+class MybatisConversationRepositoryTest {
+    @MockBean LlmClient llm;                       // 不真的调模型
+    @Autowired MybatisConversationRepository repo;
+    @Autowired ChatTurnMapper turnMapper;
+    @Autowired TransactionTemplate tx;
+
+    @Test
+    void leaseCompactAndDelete() {
+        String sid = "t-flow";
+        assertTrue(repo.tryAcquire(sid, "最近 30 天的 GMV 是多少？", Duration.ofMinutes(6)));
+        assertFalse(repo.tryAcquire(sid, "x", Duration.ofMinutes(6)));       // 正在处理，第二个请求抢不到
+        for (int i = 1; i <= 10; i++) {
+            if (i > 1) assertTrue(repo.tryAcquire(sid, "x", Duration.ofMinutes(6)));
+            repo.appendTurn(turn(sid, i));                                   // 写入并释放租约
+        }
+        repo.compact(sid, "摘要：用户关心 GMV", 6);
+        ChatSessionRow s = repo.session(sid);
+        assertEquals(4, repo.activeTurns(s).size());                          // 发给模型的只剩 7~10 轮
+        assertEquals(10, repo.history(sid).size());                           // 回看历史仍是全部
+
+        assertTrue(repo.tryAcquire(sid, "x", Duration.ofMillis(-1000)));      // 拿一个已经过期的租约
+        assertTrue(repo.tryAcquire(sid, "x", Duration.ofMinutes(6)));         // 模拟崩溃后能被重新抢到
+
+        repo.delete(sid);
+        assertNull(repo.session(sid));
+        assertEquals(0, repo.history(sid).size());
+    }
+
+    @Test
+    void mapperJoinsSpringTransaction() {
+        repo.tryAcquire("t-tx", "q", Duration.ofMinutes(6));
+        assertThrows(RuntimeException.class, () -> tx.execute(st -> {
+            turnMapper.insert(turn("t-tx", 1));
+            throw new RuntimeException("boom");
+        }));
+        assertEquals(0, repo.history("t-tx").size());                         // 插入被回滚
+    }
+}
+```
