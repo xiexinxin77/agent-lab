@@ -16,7 +16,6 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import javax.annotation.PreDestroy;
-import java.io.IOException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -32,6 +31,9 @@ import java.util.concurrent.Executors;
 @RequestMapping("/api")
 public class ChatController {
 
+    /** 一次提问最长处理多久，超时后推一条 error 并断开 */
+    private static final long TIMEOUT_MILLIS = 5 * 60 * 1000L;
+
     private final DataAgent agent;
     private final ConversationStore conversations;
     private final ExecutorService executor = Executors.newFixedThreadPool(8);
@@ -46,19 +48,26 @@ public class ChatController {
         public String message;
     }
 
+    /**
+     * 返回值 SseEmitter 让 Spring 保持连接；真正的活在后台线程里跑，
+     * Agent 产生的每个事件经 {@link AgentEventStream} 推给前端。
+     */
     @PostMapping(value = "/chat", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter chat(@RequestBody ChatRequest req) {
-        SseEmitter emitter = new SseEmitter(5 * 60 * 1000L);
+        AgentEventStream stream = new AgentEventStream(TIMEOUT_MILLIS);
         if (req.sessionId == null || req.message == null || req.message.trim().isEmpty()) {
-            send(emitter, AgentEvent.of("error").with("message", "sessionId 和 message 不能为空"));
-            emitter.complete();
-            return emitter;
+            stream.onEvent(AgentEvent.error("sessionId 和 message 不能为空"));
+            stream.complete();
+            return stream.getEmitter();
         }
         executor.submit(() -> {
-            agent.chat(req.sessionId, req.message.trim(), event -> send(emitter, event));
-            emitter.complete();
+            try {
+                agent.chat(req.sessionId, req.message.trim(), stream);
+            } finally {
+                stream.complete();
+            }
         });
-        return emitter;
+        return stream.getEmitter();
     }
 
     /** 查看某个会话的短期记忆（调试/学习用） */
@@ -88,17 +97,6 @@ public class ChatController {
     @DeleteMapping("/sessions/{id}")
     public void clearSession(@PathVariable String id) {
         conversations.remove(id);
-    }
-
-    private static void send(SseEmitter emitter, AgentEvent event) {
-        try {
-            Map<String, Object> payload = new LinkedHashMap<>();
-            payload.put("type", event.getType());
-            payload.putAll(event.getData());
-            emitter.send(SseEmitter.event().data(payload, MediaType.APPLICATION_JSON));
-        } catch (IOException | IllegalStateException ignored) {
-            // 客户端断开了，忽略
-        }
     }
 
     @PreDestroy

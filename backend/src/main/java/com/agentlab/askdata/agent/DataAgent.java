@@ -79,7 +79,7 @@ public class DataAgent {
                 doChat(session, question, listener);
             } catch (Exception e) {
                 log.warn("agent failed", e);
-                listener.onEvent(AgentEvent.of("error").with("message", e.getMessage()));
+                listener.onEvent(AgentEvent.error(e.getMessage()));
             }
         }
     }
@@ -88,13 +88,12 @@ public class DataAgent {
         // —— 短期记忆：太长就压缩 ——
         int compacted = compactor.compactIfNeeded(session);
         if (compacted > 0) {
-            listener.onEvent(AgentEvent.of("compaction")
-                    .with("turns", compacted).with("summary", session.getSummary()));
+            listener.onEvent(AgentEvent.compaction(compacted, session.getSummary()));
         }
 
         // —— ① 长期记忆：按问题召回相关条目 ——
         List<MemoryItem> recalled = longTermMemory.recall(question, cfg.getRecallLimit());
-        listener.onEvent(AgentEvent.of("memory_recall").with("items", recalled));
+        listener.onEvent(AgentEvent.memoryRecall(recalled));
 
         Turn turn = new Turn(question);
         turn.add(Messages.user(buildUserMessage(question, recalled)));
@@ -104,7 +103,7 @@ public class DataAgent {
         int completionTokens = 0;
 
         for (int step = 1; step <= cfg.getMaxSteps(); step++) {
-            listener.onEvent(AgentEvent.of("step").with("step", step));
+            listener.onEvent(AgentEvent.step(step));
 
             // —— ② 调用模型 ——
             LlmResponse resp = llm.chat(session.buildMessages(systemPrompt(), turn), toolSchemas,
@@ -114,7 +113,7 @@ public class DataAgent {
             turn.add(resp.getAssistantMessage());
 
             if (notBlank(resp.getReasoningContent())) {
-                listener.onEvent(AgentEvent.of("reasoning").with("step", step).with("content", resp.getReasoningContent()));
+                listener.onEvent(AgentEvent.reasoning(step, resp.getReasoningContent()));
             }
 
             if (!resp.hasToolCalls()) {
@@ -124,14 +123,13 @@ public class DataAgent {
             }
 
             if (notBlank(resp.getContent())) {
-                listener.onEvent(AgentEvent.of("text").with("step", step).with("content", resp.getContent()));
+                listener.onEvent(AgentEvent.text(step, resp.getContent()));
             }
 
             // —— ③ 执行模型要求的每一个工具调用（一次可能有多个），结果逐条追加 ——
             for (ToolCall call : resp.getToolCalls()) {
                 JsonNode args = parseQuietly(call.getArguments());
-                listener.onEvent(AgentEvent.of("tool_call")
-                        .with("id", call.getId()).with("name", call.getName()).with("arguments", args));
+                listener.onEvent(AgentEvent.toolCall(call, args));
 
                 ToolResult result = tools.execute(call);
                 if (("run_sql".equals(call.getName()) || "render_chart".equals(call.getName())) && !result.isError()) {
@@ -139,11 +137,7 @@ public class DataAgent {
                 }
                 turn.add(Messages.tool(call.getId(), result.getForModel()));
 
-                listener.onEvent(AgentEvent.of("tool_result")
-                        .with("id", call.getId()).with("name", call.getName())
-                        .with("error", result.isError())
-                        .with("content", result.isError() ? result.getForModel() : null)
-                        .with("data", result.getForUi()));
+                listener.onEvent(AgentEvent.toolResult(call, result));
             }
         }
 
@@ -161,30 +155,21 @@ public class DataAgent {
                         int steps, AgentListener listener) {
         turn.setAnswer(answer);
         session.addTurn(turn);   // 只有完整结束的一轮才写入短期记忆，失败的轮次直接丢弃，历史始终合法
-        listener.onEvent(AgentEvent.of("answer").with("content", answer));
-        listener.onEvent(AgentEvent.of("done")
-                .with("steps", steps)
-                .with("prompt_tokens", promptTokens)
-                .with("completion_tokens", completionTokens)
-                .with("session_turns", session.turnCount()));
+        listener.onEvent(AgentEvent.answer(answer));
+        listener.onEvent(AgentEvent.done(steps, promptTokens, completionTokens, session.turnCount()));
     }
 
-    /**
-     * 流式调用时把模型吐出的文字片段实时转成事件推给前端：
-     *   reasoning_delta  思考过程片段
-     *   content_delta    正文片段——此时还不知道是最终回答还是“调用工具前说的话”，
-     *                    流结束后会再发一个完整的 text（有工具调用）或 answer（最终回答）事件来定性。
-     */
+    /** 流式调用时，把模型吐出的文字片段实时转成 reasoning_delta / content_delta 事件 */
     private LlmStreamListener forwardDeltas(int step, AgentListener listener) {
         return new LlmStreamListener() {
             @Override
             public void onReasoningDelta(String delta) {
-                listener.onEvent(AgentEvent.of("reasoning_delta").with("step", step).with("delta", delta));
+                listener.onEvent(AgentEvent.reasoningDelta(step, delta));
             }
 
             @Override
             public void onContentDelta(String delta) {
-                listener.onEvent(AgentEvent.of("content_delta").with("step", step).with("delta", delta));
+                listener.onEvent(AgentEvent.contentDelta(step, delta));
             }
         };
     }
