@@ -172,7 +172,7 @@ for step in 1..maxSteps:
 2. **加工具**：写一个 `get_distinct_values(table, column)` 工具，返回某字段的去重取值（最多 50 个），
    帮模型知道 `status` 有哪些枚举值。只需新增一个类。
 3. **换模型对比**：同一个问题分别用 deepseek-chat、qwen-plus、本地 Ollama 小模型跑，对比工具调用的步数和正确率。
-4. **读懂流式输出**：项目已经逐字推送（`OpenAiCompatibleClient#readStream`）。设 `LLM_STREAM=false` 对比体验；
+4. **读懂流式输出**：项目已经逐字推送：OkHttp 的 `EventSourceListener` 收大模型的 SSE（`OpenAiCompatibleClient`），`StreamAccumulator` 负责拼接 chunk。设 `LLM_STREAM=false` 对比体验；
    再打开开发者工具看 `/api/chat`：`content_delta` 片段流完后，为什么还要发一个完整的 `text` 或 `answer`？
    （提示：流的过程中还不知道这段话是最终回答，还是调用工具前说的话；tool_calls 也是分片到达、按 index 拼接的。）
 5. **图表下钻**：点击柱状图的某一根柱子（如“华东”），自动发一条追问“华东各省份的 GMV”。
