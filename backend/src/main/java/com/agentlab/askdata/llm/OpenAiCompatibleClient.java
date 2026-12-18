@@ -39,11 +39,11 @@ import java.util.concurrent.TimeUnit;
  *
  * <h3>流式输出的整条链路（两段 SSE）</h3>
  * <pre>
- *  大模型 ──SSE──▶ 本类（OkHttp EventSource）──回调──▶ DataAgent ──AgentEvent──▶ ChatController(SseEmitter) ──SSE──▶ 浏览器
- *          ①                    onEvent(data)        onContentDelta                         ②
+ *  大模型 ──SSE──▶ 本类（OkHttp EventSource）──回调──▶ DataAgent ──AgentEvent──▶ AgentEventStream(SseEmitter) ──SSE──▶ 浏览器
+ *          ①                    onEvent(data)        onContentDelta                           ②
  * </pre>
  * ① 我们是客户端：OkHttp 读大模型的 SSE，每收到一条 "data: {...}" 就回调一次 onEvent；
- * ② 我们是服务端：SseEmitter 把 content_delta 等事件再推给浏览器。
+ * ② 我们是服务端：AgentEventStream 用 SseEmitter 把事件再推给浏览器，事件的格式全部定义在 AgentEvent 里。
  */
 @Component
 public class OpenAiCompatibleClient implements LlmClient {
