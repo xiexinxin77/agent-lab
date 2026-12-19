@@ -1,12 +1,16 @@
 server:
-  port: 8080
+  port: 18080
+
+logging:
+  level:
+    com.agentlab: DEBUG
 
 spring:
   # 应用自身的库：存长期记忆等。默认内存 H2，重启即清空；想持久化改成 jdbc:h2:file:./data/app
   datasource:
-    url: jdbc:h2:mem:app;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1
-    username: sa
-    password:
+    url: jdbc:mysql://61.111.253.219:13306/ask_agent?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai
+    username: root
+    password: 5277
   jackson:
     generator:
       write-bigdecimal-as-plain: true
@@ -15,6 +19,12 @@ spring:
       mode: always
       schema-locations: classpath:db/app-schema.sql
       encoding: UTF-8
+  mybatis:
+    config-location: classpath:mybatis-config.xml
+    mapper-locations: classpath:mapper/*.xml
+mybatis:
+  config-location: classpath:mybatis-config.xml
+  mapper-locations: classpath:mapper/*.xml
 
 askdata:
   llm:
@@ -24,26 +34,28 @@ askdata:
     #   Kimi     : https://api.moonshot.cn             model: moonshot-v1-32k
     #   智谱      : https://open.bigmodel.cn/api/paas/v4  (注意它的路径没有 /v1，见 chat-path)
     #   Ollama   : http://localhost:11434               model: qwen2.5:14b
-    base-url: ${LLM_BASE_URL:https://api.deepseek.com}
+    base-url: ${LLM_BASE_URL:http://10.210.0.93:37003}
     chat-path: ${LLM_CHAT_PATH:/v1/chat/completions}
-    api-key: ${LLM_API_KEY:}
-    model: ${LLM_MODEL:deepseek-chat}
+#    api-key: ${LLM_API_KEY:sk-8dcbb983ab024d699b9c6961e0448c79}
+    api-key: ${LLM_API_KEY:sk-pRpMJn5FBZh5eIoICf0f2a4902654bDaAc07430621720220}
+#    model: ${LLM_MODEL:deepseek-flash}
+    model: ${LLM_MODEL:K-GPT-122}
     temperature: 0.1
     timeout-seconds: 120
     # 流式输出：模型边生成边推给前端（打字机效果）。个别接口不支持 stream 时改成 false
     stream: ${LLM_STREAM:true}
   agent:
     max-steps: 8                  # 一次提问里最多几轮 “模型 → 工具 → 模型”
-    max-turns-before-compact: 10  # 短期记忆超过多少轮对话就压缩成摘要
-    keep-recent-turns: 4          # 压缩时保留最近几轮原文
+    max-turns-before-compact: 4  # 短期记忆超过多少轮对话就压缩成摘要
+    keep-recent-turns: 2         # 压缩时保留最近几轮原文
     max-result-rows: 200          # run_sql 最多返回给模型的行数
     recall-limit: 5               # 每次提问自动召回几条长期记忆
   # 被查询的业务库（Agent 只读访问）。默认是内置的电商示例数据。
   biz-db:
-    url: ${BIZ_DB_URL:jdbc:h2:mem:biz;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1}
+    url: ${BIZ_DB_URL:jdbc:sqlserver://10.203.88.146:2433;databaseName=YGT;encrypt=true;trustServerCertificate=true;tlsVersion=TLSv1.2}
     username: ${BIZ_DB_USER:sa}
-    password: ${BIZ_DB_PASSWORD:}
-    init-sample-data: ${BIZ_DB_INIT_SAMPLE:true}
+    password: ${BIZ_DB_PASSWORD:abc123!@#}
+    init-sample-data: ${BIZ_DB_INIT_SAMPLE:false}
     # 只让 Agent 看到这些表（逗号分隔，留空 = 全部）。表很多时用它聚焦，减少干扰和 token。
     # 注意这不是安全边界：真正的权限控制靠数据库账号的 GRANT。
     include-tables: ${BIZ_DB_TABLES:}

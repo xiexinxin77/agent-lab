@@ -10,6 +10,6 @@ export default defineConfig({
   server: {
     port: 5173,
     // 开发时把 /api 转发到 Spring Boot 后端
-    proxy: { '/api': 'http://localhost:8080' }
+    proxy: { '/api': 'http://localhost:18080' }
   }
 })

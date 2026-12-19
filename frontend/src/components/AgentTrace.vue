@@ -3,8 +3,12 @@
 import { computed, ref } from 'vue'
 import ResultTable from './ResultTable.vue'
 
-const props = defineProps({ events: { type: Array, required: true }, running: Boolean })
-const open = ref(true)
+const props = defineProps({
+  events: { type: Array, required: true },
+  running: Boolean,
+  defaultOpen: { type: Boolean, default: true }
+})
+const open = ref(props.defaultOpen)
 
 const toolNames = {
   list_tables: '查看有哪些表',

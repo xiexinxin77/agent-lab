@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.agentlab.askdata.conversation.ChatTurnMapper">
+
+    <insert id="insert" parameterType="ChatTurn">
+        INSERT INTO chat_turn (session_id, seq, question, answer, messages_json, sqls_json, events_json,
+        prompt_tokens, completion_tokens)
+        VALUES (#{sessionId}, #{seq}, #{question}, #{answer}, #{messagesJson}, #{sqlsJson}, #{eventsJson},
+        #{promptTokens}, #{completionTokens})
+    </insert>
+
+    <select id="selectAfter" resultType="ChatTurn">
+        SELECT session_id, seq, question, answer, messages_json, sqls_json, events_json,
+        prompt_tokens, completion_tokens, created_at
+        FROM chat_turn
+        WHERE session_id = #{sessionId} AND seq &gt; #{afterSeq}
+        ORDER BY seq
+    </select>
+</mapper>

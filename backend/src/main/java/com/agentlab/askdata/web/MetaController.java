@@ -5,6 +5,7 @@ import com.agentlab.askdata.memory.LongTermMemory;
 import com.agentlab.askdata.memory.MemoryItem;
 import com.agentlab.askdata.sql.SchemaService;
 import com.agentlab.askdata.tool.ToolRegistry;
+import com.agentlab.askdata.web.dto.MemoryRequest;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -62,15 +63,9 @@ public class MetaController {
         return memory.list();
     }
 
-    public static class MemoryRequest {
-        public String category;
-        public String content;
-        public String keywords;
-    }
-
     @PostMapping("/memories")
     public MemoryItem addMemory(@RequestBody MemoryRequest req) {
-        return memory.save(req.category == null ? "glossary" : req.category, req.content, req.keywords);
+        return memory.save(req.getCategory() == null ? "glossary" : req.getCategory(), req.getContent(), req.getKeywords());
     }
 
     @DeleteMapping("/memories/{id}")

@@ -1,13 +1,41 @@
 <script setup>
-import { nextTick, onMounted, reactive, ref } from 'vue'
-import { getJson, sendJson, streamChat } from './api'
+import { computed, nextTick, onMounted, reactive, ref } from 'vue'
+import { chatApi, memoryApi, metaApi, sessionApi } from './api'
 import AgentTrace from './components/AgentTrace.vue'
 import AnswerView from './components/AnswerView.vue'
 
-const newSessionId = () => 's-' + Math.random().toString(36).slice(2, 10)
+const SESSION_STORAGE_KEY = 'askdata.sessionId'
 
-const sessionId = ref(newSessionId())
-const messages = ref([])          // { role: 'user', text } | { role: 'assistant', events, charts, answer, running }
+function createSessionId() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID()
+  }
+  return 's-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10)
+}
+
+function readStoredSessionId() {
+  try {
+    return localStorage.getItem(SESSION_STORAGE_KEY) || ''
+  } catch {
+    return ''
+  }
+}
+
+function saveStoredSessionId(id) {
+  try {
+    localStorage.setItem(SESSION_STORAGE_KEY, id)
+  } catch {
+    // 隐私模式等场景忽略本地存储写入失败
+  }
+}
+
+const initialSessionId = readStoredSessionId() || createSessionId()
+saveStoredSessionId(initialSessionId)
+
+const sessionId = ref(initialSessionId)
+const sessions = ref([])          // [{ id, title, updatedAt }]
+const loadingSession = ref(false)
+const messages = ref([])          // { role: 'user', text } | { role: 'assistant', events, charts, answer, running, live }
 const input = ref('')
 const busy = ref(false)
 const config = ref(null)
@@ -15,6 +43,9 @@ const tables = ref([])
 const memories = ref([])
 const newMemory = reactive({ content: '', keywords: '' })
 const chatEl = ref(null)
+let loadSeq = 0
+
+const currentSession = computed(() => sessions.value.find((s) => s.id === sessionId.value) || null)
 
 const examples = [
   '生成一份最近 6 个月的销售报表',
@@ -27,12 +58,71 @@ const examples = [
 
 async function loadSidebar() {
   try {
-    config.value = await getJson('/api/config')
-    tables.value = await getJson('/api/tables')
-    memories.value = await getJson('/api/memories')
+    const [cfg, tbls, mems] = await Promise.all([
+      metaApi.getConfig(),
+      metaApi.getTables(),
+      memoryApi.list()
+    ])
+    config.value = cfg
+    tables.value = tbls
+    memories.value = mems
   } catch (e) {
     config.value = { error: '连不上后端：' + e.message }
   }
+  await loadSessions()
+}
+
+async function loadSessions() {
+  try {
+    sessions.value = await sessionApi.list()
+  } catch {
+    // 历史列表拉取失败不影响当前对话
+  }
+}
+
+async function loadSessionDetail(id, { silentOnError = false } = {}) {
+  const seq = ++loadSeq
+  loadingSession.value = true
+  try {
+    const detail = await sessionApi.detail(id)
+    if (seq !== loadSeq) return
+    const restored = []
+    for (const turn of detail?.turns || []) {
+      restored.push({ role: 'user', text: turn.question })
+      const reply = reactive({ role: 'assistant', events: [], charts: [], answer: '', running: false, live: false })
+      for (const ev of turn.events || []) {
+        applyAgentEvent(reply, ev)
+      }
+      if (!reply.answer && turn.answer) {
+        reply.answer = turn.answer
+      }
+      restored.push(reply)
+    }
+    messages.value = restored
+    scrollToBottom()
+  } catch (e) {
+    if (seq !== loadSeq) return
+    messages.value = []
+    if (!silentOnError) {
+      messages.value.push({
+        role: 'assistant',
+        events: [{ type: 'error', message: '加载历史会话失败：' + e.message }],
+        charts: [],
+        answer: '',
+        running: false,
+        live: true
+      })
+    }
+  } finally {
+    if (seq === loadSeq) loadingSession.value = false
+  }
+}
+
+async function selectSession(id) {
+  if (busy.value || !id) return
+  sessionId.value = id
+  saveStoredSessionId(id)
+  await loadSessionDetail(id)
 }
 
 async function send(text) {
@@ -41,13 +131,12 @@ async function send(text) {
   input.value = ''
   busy.value = true
   messages.value.push({ role: 'user', text: q })
-  const reply = reactive({ role: 'assistant', events: [], charts: [], answer: '', running: true })
+  const reply = reactive({ role: 'assistant', events: [], charts: [], answer: '', running: true, live: true })
   messages.value.push(reply)
   scrollToBottom()
   try {
-    await streamChat(sessionId.value, q, (ev) => {
-      onAgentEvent(reply, ev)
-      if (ev.type === 'tool_result' && ev.name === 'render_chart' && !ev.error) reply.charts.push(ev.data)
+    await chatApi.stream(sessionId.value, q, (ev) => {
+      applyAgentEvent(reply, ev)
       if (ev.type === 'tool_result' && ev.name === 'save_memory') loadMemories()
       scrollToBottom()
     })
@@ -57,16 +146,17 @@ async function send(text) {
     reply.running = false
     busy.value = false
     loadMemories()   // 刷新记忆的命中次数
+    loadSessions()   // 刷新侧边栏历史会话列表与排序
   }
 }
 
 /**
- * 处理一条事件。流式片段的规则：
+ * 处理一条事件（实时流与历史回放共用）。流式片段的规则：
  *   reasoning_delta → 拼到当前这一步的“思考过程”里，随后到达的完整 reasoning 只用来校正
  *   content_delta   → 先当作回答逐字显示；如果这一步最后是工具调用（收到 text），
  *                     这段话挪进执行过程；收到 answer 时用完整内容覆盖
  */
-function onAgentEvent(reply, ev) {
+function applyAgentEvent(reply, ev) {
   const last = reply.events[reply.events.length - 1]
   if (ev.type === 'reasoning_delta') {
     if (last?.type === 'reasoning' && last.streaming && last.step === ev.step) last.content += ev.delta
@@ -86,29 +176,47 @@ function onAgentEvent(reply, ev) {
   } else {
     reply.events.push(ev)
   }
+  if (ev.type === 'tool_result' && ev.name === 'render_chart' && !ev.error && ev.data) {
+    reply.charts.push(ev.data)
+  }
 }
 
 async function loadMemories() {
-  memories.value = await getJson('/api/memories')
+  try {
+    memories.value = await memoryApi.list()
+  } catch {
+    // 忽略次要刷新异常
+  }
 }
 
 async function addMemory() {
   if (!newMemory.content.trim()) return
-  await sendJson('/api/memories', 'POST', { category: 'glossary', ...newMemory })
+  await memoryApi.create({ category: 'glossary', content: newMemory.content, keywords: newMemory.keywords })
   newMemory.content = ''
   newMemory.keywords = ''
   loadMemories()
 }
 
 async function deleteMemory(id) {
-  await sendJson(`/api/memories/${id}`, 'DELETE')
+  await memoryApi.remove(id)
   loadMemories()
 }
 
-async function newChat() {
-  await sendJson(`/api/sessions/${sessionId.value}`, 'DELETE')
-  sessionId.value = newSessionId()
+function newChat() {
+  if (busy.value) return
+  loadSeq++
+  const id = createSessionId()
+  sessionId.value = id
+  saveStoredSessionId(id)
   messages.value = []
+}
+
+function formatTime(ts) {
+  if (!ts) return ''
+  const d = new Date(ts)
+  if (Number.isNaN(d.getTime())) return ''
+  const pad = (n) => String(n).padStart(2, '0')
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 
 /** 只打印这一条回答（浏览器的打印对话框里可以“另存为 PDF”） */
@@ -134,7 +242,12 @@ function scrollToBottom() {
   nextTick(() => chatEl.value?.scrollTo({ top: chatEl.value.scrollHeight }))
 }
 
-onMounted(loadSidebar)
+onMounted(async () => {
+  await loadSidebar()
+  if (sessions.value.some((s) => s.id === sessionId.value)) {
+    await loadSessionDetail(sessionId.value, { silentOnError: true })
+  }
+})
 </script>
 
 <template>
@@ -152,6 +265,23 @@ onMounted(loadSidebar)
             未配置 API Key，请设置环境变量 LLM_API_KEY 后重启后端
           </div>
         </template>
+      </section>
+
+      <section class="sessions">
+        <h2>历史会话 <span class="muted">({{ sessions.length }})</span></h2>
+        <div v-if="!sessions.length" class="muted small">暂无历史会话</div>
+        <ul v-else>
+          <li
+            v-for="s in sessions"
+            :key="s.id"
+            :class="{ active: s.id === sessionId, disabled: busy }"
+            :title="s.title || s.id"
+            @click="selectSession(s.id)"
+          >
+            <span class="session-title ellipsis">{{ s.title || s.id }}</span>
+            <span v-if="s.updatedAt" class="session-time muted">{{ formatTime(s.updatedAt) }}</span>
+          </li>
+        </ul>
       </section>
 
       <section>
@@ -181,12 +311,16 @@ onMounted(loadSidebar)
 
     <main class="main">
       <header class="topbar">
-        <span class="muted">会话 {{ sessionId }}</span>
-        <button @click="newChat">新对话</button>
+        <span class="muted ellipsis" :title="sessionId">
+          {{ currentSession?.title || '新对话' }}
+          <span class="small">({{ sessionId.slice(0, 8) }})</span>
+        </span>
+        <button :disabled="busy" @click="newChat">新对话</button>
       </header>
 
       <div ref="chatEl" class="chat">
-        <div v-if="!messages.length" class="empty">
+        <div v-if="loadingSession" class="empty muted">正在加载历史会话…</div>
+        <div v-else-if="!messages.length" class="empty">
           <p>用自然语言提问，我会自己查表结构、写 SQL、执行并回答。</p>
           <div class="examples">
             <button v-for="e in examples" :key="e" @click="send(e)">{{ e }}</button>
@@ -196,7 +330,7 @@ onMounted(loadSidebar)
         <template v-for="(m, i) in messages" :key="i">
           <div v-if="m.role === 'user'" class="bubble user">{{ m.text }}</div>
           <div v-else class="bubble assistant">
-            <AgentTrace :events="m.events" :running="m.running" />
+            <AgentTrace v-if="m.events.length || m.running" :events="m.events" :running="m.running" :default-open="m.live !== false" />
             <AnswerView v-if="m.answer || m.charts.length" class="answer" :answer="m.answer" :charts="m.charts" />
             <div v-if="m.answer && !m.running" class="answer-actions">
               <button class="link" @click="exportAnswer">导出 PDF</button>

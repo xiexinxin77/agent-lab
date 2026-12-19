@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.agentlab.askdata.conversation.ChatSessionMapper">
+
+    <sql id="columns">
+        id, user_id, title, summary, compacted_seq, turn_count, created_at, updated_at
+    </sql>
+
+    <select id="selectById" resultType="ChatSession">
+        SELECT <include refid="columns"/> FROM chat_session WHERE id = #{id}
+    </select>
+
+    <select id="selectList" resultType="ChatSession">
+        SELECT <include refid="columns"/> FROM chat_session order by updated_at desc
+    </select>
+
+    <insert id="insert" parameterType="ChatSession">
+        INSERT INTO chat_session (id, user_id, title) VALUES (#{id}, #{userId}, #{title})
+    </insert>
+
+    <update id="finishTurn">
+        UPDATE chat_session
+        SET turn_count = turn_count + 1, updated_at = CURRENT_TIMESTAMP
+        WHERE id = #{id}
+    </update>
+
+    <update id="updateSummary">
+        update chat_session
+        set summary = #{summary}, compacted_seq = #{compactedSeq}, updated_at = CURRENT_TIMESTAMP
+        where id = #{id}
+    </update>
+</mapper>

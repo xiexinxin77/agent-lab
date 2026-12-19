@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE configuration PUBLIC "-//mybatis.org//DTD Config 3.0//EN" "http://mybatis.org/dtd/mybatis-3-config.dtd">
+<configuration>
+    <settings>
+        <!-- 列名 compacted_seq 自动映射到字段 compactedSeq -->
+        <setting name="mapUnderscoreToCamelCase" value="true"/>
+        <!-- 每条 SQL 最多执行 10 秒 -->
+        <setting name="defaultStatementTimeout" value="10"/>
+        <!-- 开发时打开，可以在控制台看到执行的 SQL 和参数 -->
+         <setting name="logImpl" value="STDOUT_LOGGING"/>
+    </settings>
+    <typeAliases>
+        <!-- XML 里可以直接写 ChatSession / ChatTurn，不用写全限定名 -->
+        <package name="com.agentlab.askdata.conversation"/>
+    </typeAliases>
+</configuration>

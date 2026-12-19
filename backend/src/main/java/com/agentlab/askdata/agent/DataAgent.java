@@ -1,16 +1,16 @@
 package com.agentlab.askdata.agent;
 
 import com.agentlab.askdata.config.AskDataProperties;
+import com.agentlab.askdata.conversation.ConversationService;
+import com.agentlab.askdata.conversation.SessionContext;
+import com.agentlab.askdata.conversation.Turn;
 import com.agentlab.askdata.llm.LlmClient;
 import com.agentlab.askdata.llm.LlmResponse;
 import com.agentlab.askdata.llm.LlmStreamListener;
 import com.agentlab.askdata.llm.Messages;
 import com.agentlab.askdata.llm.ToolCall;
-import com.agentlab.askdata.memory.ConversationStore;
 import com.agentlab.askdata.memory.LongTermMemory;
 import com.agentlab.askdata.memory.MemoryItem;
-import com.agentlab.askdata.memory.Session;
-import com.agentlab.askdata.memory.Turn;
 import com.agentlab.askdata.sql.SchemaService;
 import com.agentlab.askdata.tool.ToolRegistry;
 import com.agentlab.askdata.tool.ToolResult;
@@ -48,9 +48,9 @@ public class DataAgent {
 
     private static final Logger log = LoggerFactory.getLogger(DataAgent.class);
 
+    private final ConversationService conversationService;
     private final LlmClient llm;
     private final ToolRegistry tools;
-    private final ConversationStore conversations;
     private final LongTermMemory longTermMemory;
     private final ContextCompactor compactor;
     private final ObjectMapper mapper;
@@ -58,12 +58,12 @@ public class DataAgent {
     private final SchemaService schema;
     private volatile String systemPrompt;
 
-    public DataAgent(LlmClient llm, ToolRegistry tools, ConversationStore conversations,
+    public DataAgent(ConversationService conversationService, LlmClient llm, ToolRegistry tools,
                      LongTermMemory longTermMemory, ContextCompactor compactor, ObjectMapper mapper,
                      AskDataProperties props, SchemaService schema) {
+        this.conversationService = conversationService;
         this.llm = llm;
         this.tools = tools;
-        this.conversations = conversations;
         this.longTermMemory = longTermMemory;
         this.compactor = compactor;
         this.mapper = mapper;
@@ -72,25 +72,18 @@ public class DataAgent {
     }
 
     public void chat(String sessionId, String question, AgentListener listener) {
-        Session session = conversations.getOrCreate(sessionId);
-        // 同一会话串行处理，避免两个请求同时改写历史
-        synchronized (session) {
-            try {
-                doChat(session, question, listener);
-            } catch (Exception e) {
-                log.warn("agent failed", e);
-                listener.onEvent(AgentEvent.error(e.getMessage()));
-            }
+        try {
+            conversationService.insertNewSession(sessionId, question);
+            SessionContext context = conversationService.load(sessionId);
+            context = compactor.compactIfNeeded(context, listener);
+            runReactLoop(context, question, listener);
+        } catch (Exception e) {
+            log.error("agent failed, sessionId={}", sessionId, e);
+            listener.onEvent(AgentEvent.error(e.getMessage() != null ? e.getMessage() : e.toString()));
         }
     }
 
-    private void doChat(Session session, String question, AgentListener listener) {
-        // —— 短期记忆：太长就压缩 ——
-        int compacted = compactor.compactIfNeeded(session);
-        if (compacted > 0) {
-            listener.onEvent(AgentEvent.compaction(compacted, session.getSummary()));
-        }
-
+    private void runReactLoop(SessionContext session, String question, AgentListener listener) {
         // —— ① 长期记忆：按问题召回相关条目 ——
         List<MemoryItem> recalled = longTermMemory.recall(question, cfg.getRecallLimit());
         listener.onEvent(AgentEvent.memoryRecall(recalled));
@@ -151,12 +144,15 @@ public class DataAgent {
                 cfg.getMaxSteps() + 1, listener);
     }
 
-    private void finish(Session session, Turn turn, String answer, int promptTokens, int completionTokens,
+    private void finish(SessionContext session, Turn turn, String answer, int promptTokens, int completionTokens,
                         int steps, AgentListener listener) {
         turn.setAnswer(answer);
-        session.addTurn(turn);   // 只有完整结束的一轮才写入短期记忆，失败的轮次直接丢弃，历史始终合法
+        turn.setPromptTokens(promptTokens);
+        turn.setCompletionTokens(completionTokens);
+        // 只有完整结束的一轮才写入短期记忆，失败的轮次直接丢弃，历史始终合法
+        conversationService.appendTurn(session, turn);
         listener.onEvent(AgentEvent.answer(answer));
-        listener.onEvent(AgentEvent.done(steps, promptTokens, completionTokens, session.turnCount()));
+        listener.onEvent(AgentEvent.done(steps, promptTokens, completionTokens, session.getTurnCount()));
     }
 
     /** 流式调用时，把模型吐出的文字片段实时转成 reasoning_delta / content_delta 事件 */

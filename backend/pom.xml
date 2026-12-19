@@ -31,6 +31,11 @@
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-jdbc</artifactId>
         </dependency>
+        <dependency>
+            <groupId>org.mybatis.spring.boot</groupId>
+            <artifactId>mybatis-spring-boot-starter</artifactId>
+            <version>2.3.2</version>
+        </dependency>
         <!-- 调大模型用 OkHttp：okhttp-sse 帮我们解析 SSE 流（去掉 "data:" 前缀、按空行切事件），
              回调式的 EventSourceListener 读起来比手写逐行解析直观。版本由 Spring Boot 管理（4.9.x） -->
         <dependency>
@@ -80,6 +85,10 @@
             <groupId>com.squareup.okhttp3</groupId>
             <artifactId>mockwebserver</artifactId>
             <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.projectlombok</groupId>
+            <artifactId>lombok</artifactId>
         </dependency>
     </dependencies>
 

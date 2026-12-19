@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { buildOption, chartHeight, echarts, fullNumber } from '../charts'
+import { buildOption, chartHeight, echarts, fullNumber } from '../utils/charts'
 
 const props = defineProps({ chart: { type: Object, required: true } })
 const el = ref(null)

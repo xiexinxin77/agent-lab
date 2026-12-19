@@ -1,10 +1,11 @@
 package com.agentlab.askdata.agent;
 
 import com.agentlab.askdata.config.AskDataProperties;
+import com.agentlab.askdata.conversation.ConversationService;
+import com.agentlab.askdata.conversation.SessionContext;
+import com.agentlab.askdata.conversation.Turn;
 import com.agentlab.askdata.llm.LlmClient;
 import com.agentlab.askdata.llm.Messages;
-import com.agentlab.askdata.memory.Session;
-import com.agentlab.askdata.memory.Turn;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.springframework.stereotype.Component;
 
@@ -20,19 +21,25 @@ public class ContextCompactor {
 
     private final LlmClient llm;
     private final AskDataProperties.Agent cfg;
+    private final ConversationService conversationService;
 
-    public ContextCompactor(LlmClient llm, AskDataProperties props) {
+    public ContextCompactor(ConversationService conversationService, LlmClient llm, AskDataProperties props) {
+        this.conversationService = conversationService;
         this.llm = llm;
         this.cfg = props.getAgent();
     }
 
     /** @return 压缩掉的轮数，0 表示没压缩 */
-    public int compactIfNeeded(Session session) {
-        if (session.turnCount() < cfg.getMaxTurnsBeforeCompact()) {
-            return 0;
+    public SessionContext compactIfNeeded(SessionContext session, AgentListener listener) {
+        int activeTurnSize = session.getActiveTurns().size();
+        if (activeTurnSize < cfg.getMaxTurnsBeforeCompact()) {
+            return session;
         }
-        int n = session.turnCount() - cfg.getKeepRecentTurns();
-        List<Turn> old = session.popOldest(n);
+        int n = activeTurnSize - cfg.getKeepRecentTurns();
+        if (n <= 0) {
+            return session;
+        }
+        List<Turn> old = session.getActiveTurns().subList(0, n);
 
         StringBuilder transcript = new StringBuilder();
         if (session.getSummary() != null) {
@@ -49,7 +56,9 @@ public class ContextCompactor {
         List<ObjectNode> msgs = new ArrayList<>();
         msgs.add(Messages.system(Prompts.COMPACT_SYSTEM));
         msgs.add(Messages.user(transcript.toString()));
-        session.setSummary(llm.chat(msgs, null).getContent());
-        return old.size();
+        String summary = llm.chat(msgs, null).getContent();
+        conversationService.updateSummary(session.getSessionId(), summary, session.getCompactedSeq() + n);
+        listener.onEvent(AgentEvent.compaction(n, summary));
+        return conversationService.load(session.getSessionId());
     }
 }

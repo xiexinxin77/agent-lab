@@ -2,7 +2,7 @@
 // 渲染最终回答：把 Markdown 里的 {{chart:id}} 替换成真正的图表，
 // 连续的 KPI 指标卡排成一行；回答里没引用到的图表放在最后。
 import { computed } from 'vue'
-import { renderMarkdown } from '../markdown'
+import { renderMarkdown } from '../utils/markdown'
 import ChartView from './ChartView.vue'
 
 const props = defineProps({
